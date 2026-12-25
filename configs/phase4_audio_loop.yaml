@@ -1,0 +1,56 @@
+# Phase 4: Audio Generation — Looped Flow-Matching (AudioLoop-DiT)
+_base_: base.yaml
+
+experiment:
+  phase: "phase4_audio_loop"
+  run_name: "audioloop_dit_t4"
+
+audio:
+  sample_rate: 16000
+  duration_seconds: 1.0
+  n_fft: 512
+  hop_length: 256
+  n_mels: 64
+  n_frames: 64             # 64x64 Mel-spectrogram canvas (cleanly divisible by patch_size=4)
+
+priors:
+  use_hpss: true
+  hpss_kernel: 11
+
+dataset:
+  source: "synthetic"      # "synthetic" (tonal/percussive loops) | "esc50"
+  train_samples: 2000
+  val_samples: 320
+  batch_size: 64
+  num_workers: 0
+  cache_in_memory: true
+
+model:
+  in_channels: 1           # Single-channel log-Mel spectrogram in [-1, 1]
+  mel_bins: 64
+  time_frames: 64
+  patch_size: 4
+  d_model: 256
+  n_heads: 4
+  ffn_mult: 4
+  core_depth: 2
+  num_loops: 4
+  num_classes: 8
+  class_dropout_prob: 0.1
+  dropout: 0.0
+  use_hpss_anchor: true
+  injection_mode: "add"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  gradient_checkpointing: false
+
+training:
+  epochs: 15
+  lr: 5.0e-4
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  ema_decay: 0.995
+  num_inference_steps: 20
+  cfg_scale: 2.0
+  save_samples_every_n_epochs: 5
+  num_visual_samples: 8

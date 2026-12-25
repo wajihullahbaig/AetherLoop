@@ -1,0 +1,38 @@
+# Base configuration shared across all AetherLoop phases.
+# Phase-specific YAML files inherit and override keys from this file.
+
+experiment:
+  phase: "phase0_foundation"
+  run_name: "smoke_test"
+  output_root: "outputs"
+
+reproducibility:
+  seed: 42
+  deterministic: false
+  benchmark: true
+
+compute:
+  device: "auto"           # "auto" | "cuda" | "cpu"
+  precision: "bfloat16"    # "bfloat16" | "float16" | "float32"
+  compile: false
+
+logging:
+  log_every_n_steps: 20
+  plot_every_n_steps: 100
+  plot_dpi: 150
+  ema_alpha: 0.2
+
+deep_supervision:
+  schedule: "exponential"  # "uniform" | "linear" | "exponential" | "final_only"
+  decay: 0.8
+  normalize: true
+
+numerics:
+  max_grad_norm: 1.0
+  check_finite_loss: true
+  check_finite_activations: false
+  max_consecutive_non_finite_steps: 5
+
+data:
+  root: "data"
+  max_dataset_size_mb: 1024

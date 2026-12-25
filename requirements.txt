@@ -1,0 +1,14 @@
+# Core runtime dependencies
+torch>=2.2.0
+numpy>=1.24.0
+pyyaml>=6.0.1
+matplotlib>=3.8.0
+pillow>=10.0.0
+
+# Optional modality packages (uncomment or install as needed for Phases 1-4)
+# torchvision>=0.17.0
+# torchaudio>=2.2.0
+
+# Development & testing
+pytest>=8.0.0
+ruff>=0.4.0

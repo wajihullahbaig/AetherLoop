@@ -1,0 +1,49 @@
+# Phase 3: Color Image Generation — Looped Flow-Matching (ImageLoop-DiT)
+_base_: base.yaml
+
+experiment:
+  phase: "phase3_image_loop_dit"
+  run_name: "imageloop_dit_cifar10_t4"
+
+dataset:
+  source: "cifar10"        # "cifar10" (32x32) | "flowers102" (64x64 / 128x128)
+  image_size: 32
+  horizontal_flip: true
+  train_samples: 50000
+  val_samples: 1024
+  batch_size: 128
+  num_workers: 0
+
+priors:
+  enabled: false           # Optional classical Sobel/Laplacian conditioning
+  num_pyramid_levels: 3
+  use_sobel: true
+  use_hessian: false
+  pyramid_on_luminance: false
+
+model:
+  in_channels: 3
+  image_size: 32
+  patch_size: 4
+  d_model: 256
+  n_heads: 4
+  ffn_mult: 4
+  num_loops: 4
+  num_classes: 10
+  class_dropout_prob: 0.1
+  dropout: 0.0
+  injection_mode: "add"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  gradient_checkpointing: false
+
+training:
+  epochs: 20
+  lr: 5.0e-4
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  ema_decay: 0.995
+  num_inference_steps: 20
+  cfg_scale: 2.0
+  save_samples_every_n_epochs: 2
+  num_visual_samples: 16
