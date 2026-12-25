@@ -113,27 +113,55 @@ Chains the trained Phase 3 `ImageLoopDiT` (CIFAR-10 RGB scenes) $\to$ frozen `So
 
 ## Phase 6: Single Unified Multi-Modal Architecture (`UnifiedAetherLoop`)
 
-A single weight-tied `LoopedBlock` (`UnifiedLoopedCore`, `T=4`) shared across **all four tasks simultaneously** on one GPU (`configs/phase6_unified_aetherloop.yaml`, `scripts/train_unified.py`):
+### 6A. Initial 2.7M Smoke Run (`configs/phase6_unified_aetherloop.yaml`)
 
-* **Parameter Breakdown:**
-  * Shared `LoopedBlock` (`core` + `injector` + `updater`): **2,498,305 params (91.8%)**
-  * Modality-specific Preludes & Codas (all 4 tasks combined): **222,091 params (8.2%)**
-  * **Total:** **2,720,396 params** (vs. ~8.8M across separate per-modality models)
-* **Training Setup:** 8 epochs × 80 round-robin steps (640 total steps, 160 steps per task), `batch_size=32`, `bfloat16`, peak VRAM **1,733.2 MB**, wall-clock **2m 05s**.
+* **Params:** `2,498,305` shared core (**91.8%**) + `222,091` adapters = `2,720,396` total.
+* **Setup:** 8 epochs × 80 round-robin steps (160 steps/task), `batch_size=32`, `bfloat16`, peak VRAM `1,733.2 MB`, `2m 05s`.
+* **Honest Quality Verdict:** *Choppy/noisy.* Images showed visible 4×4 patch seams, spectrograms were speckled, and text was syllable gibberish (`"Woman: wng mbowire t t baithieratharir hellllisthen:"`).
 
-| Task | Dataset | Epoch 1 Val | Epoch 8 Val | Notes |
+### 6B. Upgraded 15.3M HQ Run (`configs/phase6_unified_hq.yaml`)
+
+To fix choppiness and noise directly, we scaled the single shared core **5.6×**, added **`SmoothUnpatchifyCoda`** (residual 3×3 `Conv2d` refinement across patch boundaries), switched CIFAR-10 to **`patch_size=2`** (256 tokens), trained with **native Turing FP16 Tensor Cores** (`4.0×` faster than emulated `bfloat16` on Quadro RTX 5000), **EMA (`0.995`)**, **logit-normal timestep sampling**, **full 50K CIFAR-10 + full 1.1 MB TinyShakespeare**, and **2nd-order Heun ODE sampling** (24 steps).
+
+* **Params:** `14,703,617` shared core (**96.0%**) + `619,371` adapters = **`15,322,988` total** (effective depth: `3 × 3 = 9` AdaLN Transformer layers).
+* **Setup:** 8 epochs × 320 round-robin steps (2,560 total, 640 steps/task), `batch_size=64`, `float16` AMP, peak VRAM **`6,588.9 MB`** (out of 16 GB), wall-clock **`38m 30s`**.
+
+| Task | Dataset | 2.7M Smoke (160 steps/task) | 15.3M HQ (640 steps/task) | Improvement |
 | :--- | :--- | :---: | :---: | :--- |
-| `image_cls` | **CIFAR-10 (real)** | Acc `15.82%` / Loss `2.2924` | **Acc `32.03%` / Loss `1.9046`** | +16.2 pts in 160 cls steps |
-| `image_gen` | **CIFAR-10 (real)** | Loss `0.7380` / Color L1 `0.0469` | **Loss `0.3629` / Color L1 `0.0061`** | 50.8% flow-loss drop |
-| `audio_gen` | Synthetic Mel + HPSS | Loss `0.3977` / SC `0.2712` / L1 `0.1907` | **Loss `0.1174` / SC `0.1511` / L1 `0.1004`** | 70.5% flow-loss drop |
-| `text_gen` | **TinyShakespeare (real, 1.1 MB)** | Loss `2.6836` / BPC `3.8716` | **Loss `2.5883` / BPC `3.7341`** | Learned speaker-line structure |
-| **Combined** | **4-task mean val loss** | `1.5279` | **`1.2433`** | Monotonic improvement every epoch |
+| `image_cls` | **CIFAR-10 (real)** | Acc `32.03%` / Loss `1.9046` | **Acc `53.32%` / Loss `1.3149`** | **+21.3 pts** top-1 acc |
+| `image_gen` | **CIFAR-10 (real)** | Loss `0.3629` / Color L1 `0.0061` | **Loss `0.2284` / Seam `1.2213`** | **-37.1%** flow loss, seams `3.20 -> 1.22` |
+| `audio_gen` | Mel + HPSS | SC `0.1511` / L1 `0.1004` | **SC `0.0810` / L1 `0.0474` / Seam `1.0009`** | **-52.8%** Mel L1, virtually seamless! |
+| `text_gen` | **TinyShakespeare (real)** | Loss `2.5883` / BPC `3.7341` | **Loss `1.6545` / BPC `2.3870`** | **-1.35 BPC** (gibberish → readable words) |
+| **Combined** | **4-task mean val loss** | `1.2433` | **`0.8201`** | **-34.0%** across all tasks |
 
-![Phase 6 Unified AetherLoop Multi-Modal Outputs](./docs/figures/unified_aetherloop_samples.jpg)
+![Phase 6 Quality Upgrade: 2.7M Smoke vs. 15.3M HQ](./docs/figures/before_vs_after_hq.jpg)
 
-![Phase 6 Unified Training Curves](./docs/figures/unified_training_curves.jpg)
+![Phase 6 HQ Unified AetherLoop Multi-Modal Outputs](./docs/figures/unified_aetherloop_hq_samples.jpg)
 
-![Phase 6 Unified Metrics Overview](./docs/figures/unified_metrics_overview.jpg)
+**Verbatim Generated Text Sample (15.3M HQ, Epoch 8):**
+```text
+First Citizen:
+The pride of this to child a bout the shaments,
+Threforeign is my lords, or them, there was not him with?
+I was he comple him thy prove for a the fellst!
+
+Fore would this abtter waritus are faither our him.
+
+KING EDWARD
+```
+
+### Honest Output Quality Audit (Visual & Quantitative)
+
+| Modality | Honest Verdict | What We Actually See |
+| :--- | :---: | :--- |
+| **Audio Mel (`audio_gen`)** | **PASS — Crisp & Smooth** | `sine_chord` shows 3 clean parallel harmonic bands on a dark floor; `kick_pulse` shows 4 sharp, evenly spaced downward-sweeping kick transients. `aud_seam_ratio=1.0009` (no patch seams). |
+| **Text (`text_gen`)** | **PARTIAL — Readable, Needs More Steps** | Huge leap from gibberish to English words (`pride`, `child`, `lords`, `prove`), dialogue cues (`KING EDWARD`), and Shakespeare punctuation, but still has typos (`shaments`, `abtter`, `waritus`). Reaching fluent grammar typically needs ~2,000–4,000 text steps (`~1.5 BPC`). |
+| **Classification (`image_cls`)** | **PARTIAL — Solid Multi-Task Start** | `53.32%` CIFAR-10 accuracy sharing 96% of parameters across 4 tasks in just 640 cls steps (~0.8 epochs). Full convergence (~10–20 epochs) is required to approach dedicated ViT/CNN accuracy (85%+). |
+| **Color Images (`image_gen`)** | **NEEDS MORE COMPUTE** | Patch seams dropped drastically (`3.20 -> 1.22`), and coarse scene layout (`airplane` sky/horizon/silhouette, `bird` silhouette) emerged — **but images are still blurry/impressionistic, not sharp photographic objects**. 640 image-gen steps is only **~0.8 epochs** of CIFAR-10; crisp flow-matching generation from scratch on CIFAR-10 typically requires **30,000–100,000+ gradient steps**. |
+
+![Phase 6 HQ Unified Training Curves](./docs/figures/unified_hq_training_curves.jpg)
+
+![Phase 6 HQ Unified Metrics Overview](./docs/figures/unified_hq_metrics_overview.jpg)
 
 ---
 
@@ -150,8 +178,8 @@ This section tracks full **real-world open-source dataset** runs (each strictly 
 | **Phase 3: ImageLoop-DiT** | CIFAR-10 (32×32 RGB) | ~170 MB | **Completed** | Val Loss `0.2067`, Proxy FID `0.5302`, Color L1 `0.0230`; `S=20,T=2` FID `0.12` | `python scripts/train_image_gen.py --config configs/phase3_image_loop_dit.yaml --benchmark-flops` |
 | **Phase 3: ImageLoop-DiT** | Oxford-102 Flowers | ~340 MB | Pending download & run | *TBD (Proxy FID / Color L1 / SSIM)* | `python scripts/download_data.py --dataset flowers102` |
 | **Phase 4: AudioLoop-DiT** | ESC-50 (2,000 × 5s WAV) | ~600 MB | Pending download & run | *TBD (Spectral Conv / Mel L1 / Proxy FAD)* | `python scripts/download_data.py --dataset esc50` |
-| **Phase 6: Unified (Image)** | CIFAR-10 (real) | ~170 MB | **Smoke Run Done** | Cls Acc `32.03%`, Gen Loss `0.3629`, Color L1 `0.0061` (8 ep / 160 steps/task) | `python scripts/train_unified.py --config configs/phase6_unified_aetherloop.yaml` |
-| **Phase 6: Unified (Text)** | TinyShakespeare (real) | ~1.1 MB | **Smoke Run Done** | Val Loss `2.5883`, BPC `3.7341` (8 ep / 160 steps/task) | `python scripts/download_data.py --dataset tiny_shakespeare` |
+| **Phase 6: Unified (Image)** | CIFAR-10 (real, 50K) | ~170 MB | **HQ Run Done (15.3M)** | Cls Acc **`53.32%`**, Gen Loss `0.2284`, Seam `1.22` (8 ep / 640 steps/task) | `python scripts/train_unified.py --config configs/phase6_unified_hq.yaml` |
+| **Phase 6: Unified (Text)** | TinyShakespeare (real, full) | ~1.1 MB | **HQ Run Done (15.3M)** | Val Loss **`1.6545`**, BPC **`2.3870`** (8 ep / 640 steps/task) | `python scripts/download_data.py --dataset tiny_shakespeare` |
 | **Phase 6: Unified (Audio)** | ESC-50 (real) | ~600 MB | Pending download & run | *TBD (full unified real-data run)* | `python scripts/train_unified.py --config configs/phase6_unified_aetherloop.yaml --audio-source esc50` |
 
 ### Next Steps for Full Real-Dataset Scaling

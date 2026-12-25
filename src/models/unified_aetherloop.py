@@ -165,6 +165,49 @@ class UnifiedTaskOutput:
     loop_outputs: list[torch.Tensor]
 
 
+class SmoothUnpatchifyCoda(nn.Module):
+    """Unpatchifies tokens and applies a residual 3x3 Conv2d refinement to eliminate patch seams.
+
+    Input:  ``[B, N, D]`` patch tokens
+    Output: ``[B, C, H, W]`` spatially smooth RGB image or spectrogram velocity field
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        out_channels: int,
+        patch_size: int,
+        grid_size: int,
+        refine_channels: int = 64,
+    ) -> None:
+        super().__init__()
+        self.base = UnpatchifyCoda(
+            d_model=d_model,
+            out_channels=out_channels,
+            patch_size=patch_size,
+            grid_size=grid_size,
+        )
+        groups = min(8, refine_channels)
+        while refine_channels % groups != 0 and groups > 1:
+            groups -= 1
+        self.refine = nn.Sequential(
+            nn.Conv2d(out_channels, refine_channels, kernel_size=3, padding=1),
+            nn.GroupNorm(groups, refine_channels),
+            nn.SiLU(),
+            nn.Conv2d(refine_channels, refine_channels, kernel_size=3, padding=1),
+            nn.GroupNorm(groups, refine_channels),
+            nn.SiLU(),
+            nn.Conv2d(refine_channels, out_channels, kernel_size=3, padding=1),
+        )
+        # Zero-init residual projection so initial behavior matches UnpatchifyCoda cleanly.
+        nn.init.zeros_(self.refine[-1].weight)
+        nn.init.zeros_(self.refine[-1].bias)
+
+    def forward(self, tokens: torch.Tensor) -> torch.Tensor:
+        base_map = self.base(tokens)
+        return base_map + self.refine(base_map)
+
+
 class UnifiedAetherLoop(nn.Module):
     """Single Unified Recurrent-Depth Architecture for Vision, Image Gen, Audio Gen, and Text.
 
@@ -197,6 +240,8 @@ class UnifiedAetherLoop(nn.Module):
         vocab_size: int = 96,
         max_text_len: int = 128,
         # Loop engine options
+        use_spatial_refine: bool = False,
+        refine_channels: int = 64,
         class_dropout_prob: float = 0.1,
         injection_mode: InjectionMode = "add",
         gate_mode: GateMode = "residual",
@@ -246,6 +291,9 @@ class UnifiedAetherLoop(nn.Module):
         )
 
         # --- Vision / Image adapters ---
+        self.image_patch_size = int(image_patch_size)
+        self.audio_patch_size = int(audio_patch_size)
+        self.use_spatial_refine = bool(use_spatial_refine)
         self.image_prelude = PatchEmbedPrelude(
             in_channels=image_channels,
             image_size=image_size,
@@ -257,12 +305,21 @@ class UnifiedAetherLoop(nn.Module):
             d_model=d_model,
             dropout_prob=class_dropout_prob,
         )
-        self.image_gen_coda = UnpatchifyCoda(
-            d_model=d_model,
-            out_channels=image_channels,
-            patch_size=image_patch_size,
-            grid_size=self.image_prelude.grid_size,
-        )
+        if self.use_spatial_refine:
+            self.image_gen_coda: nn.Module = SmoothUnpatchifyCoda(
+                d_model=d_model,
+                out_channels=image_channels,
+                patch_size=image_patch_size,
+                grid_size=self.image_prelude.grid_size,
+                refine_channels=refine_channels,
+            )
+        else:
+            self.image_gen_coda = UnpatchifyCoda(
+                d_model=d_model,
+                out_channels=image_channels,
+                patch_size=image_patch_size,
+                grid_size=self.image_prelude.grid_size,
+            )
 
         # Classical vision prior anchor (frozen Sobel/Laplacian) for image_cls
         self.vision_prior: VisionPriorExtractor | None = None
@@ -301,12 +358,21 @@ class UnifiedAetherLoop(nn.Module):
             d_model=d_model,
             dropout_prob=class_dropout_prob,
         )
-        self.audio_gen_coda = UnpatchifyCoda(
-            d_model=d_model,
-            out_channels=1,
-            patch_size=audio_patch_size,
-            grid_size=self.audio_prelude.grid_size,
-        )
+        if self.use_spatial_refine:
+            self.audio_gen_coda: nn.Module = SmoothUnpatchifyCoda(
+                d_model=d_model,
+                out_channels=1,
+                patch_size=audio_patch_size,
+                grid_size=self.audio_prelude.grid_size,
+                refine_channels=refine_channels,
+            )
+        else:
+            self.audio_gen_coda = UnpatchifyCoda(
+                d_model=d_model,
+                out_channels=1,
+                patch_size=audio_patch_size,
+                grid_size=self.audio_prelude.grid_size,
+            )
         self.hpss_prior: HPSSPrior | None = (
             HPSSPrior(harmonic_kernel=hpss_kernel, percussive_kernel=hpss_kernel)
             if self.use_hpss_anchor
@@ -382,6 +448,8 @@ class UnifiedAetherLoop(nn.Module):
             hpss_kernel=int(m_cfg.get("hpss_kernel", 11)),
             vocab_size=int(vocab_size if vocab_size is not None else m_cfg.get("vocab_size", 96)),
             max_text_len=int(m_cfg.get("max_text_len", 128)),
+            use_spatial_refine=bool(m_cfg.get("use_spatial_refine", False)),
+            refine_channels=int(m_cfg.get("refine_channels", 64)),
             class_dropout_prob=float(m_cfg.get("class_dropout_prob", 0.1)),
             injection_mode=m_cfg.get("injection_mode", "add"),
             gate_mode=m_cfg.get("gate_mode", "residual"),
@@ -536,12 +604,13 @@ class UnifiedAetherLoop(nn.Module):
         self,
         labels: torch.Tensor,
         *,
-        num_steps: int = 20,
+        num_steps: int = 24,
         num_loops: int | None = None,
         cfg_scale: float = 2.0,
+        sampler: Literal["euler", "heun"] = "euler",
         noise: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Generate full-color RGB images in ``[-1, 1]`` via Euler Flow-Matching."""
+        """Generate full-color RGB images in ``[-1, 1]`` via Euler or 2nd-order Heun ODE."""
         b = labels.shape[0]
         device = labels.device
         x = (
@@ -551,19 +620,28 @@ class UnifiedAetherLoop(nn.Module):
         )
         dt = 1.0 / float(num_steps)
         null_labels = torch.full_like(labels, fill_value=self.image_label_embed.null_class_id)
-        for step_idx in range(num_steps):
-            t = torch.full((b,), fill_value=float(step_idx) / float(num_steps), device=device)
+
+        def _guided_v(state: torch.Tensor, t_val: float) -> torch.Tensor:
+            t = torch.full((b,), fill_value=t_val, device=device)
             v_cond = self.forward_image_gen(
-                x, t, labels, num_loops=num_loops, return_all_outputs=False
+                state, t, labels, num_loops=num_loops, return_all_outputs=False
             ).final_output
             if cfg_scale > 1.0:
                 v_uncond = self.forward_image_gen(
-                    x, t, null_labels, num_loops=num_loops, return_all_outputs=False
+                    state, t, null_labels, num_loops=num_loops, return_all_outputs=False
                 ).final_output
-                v = v_uncond + cfg_scale * (v_cond - v_uncond)
+                return v_uncond + cfg_scale * (v_cond - v_uncond)
+            return v_cond
+
+        for step_idx in range(num_steps):
+            t_val = float(step_idx) / float(num_steps)
+            v1 = _guided_v(x, t_val)
+            if sampler == "heun" and step_idx < num_steps - 1:
+                x_pred = x + dt * v1
+                v2 = _guided_v(x_pred, min(1.0, t_val + dt))
+                x = x + 0.5 * dt * (v1 + v2)
             else:
-                v = v_cond
-            x = x + dt * v
+                x = x + dt * v1
         return x.clamp(-1.0, 1.0)
 
     @torch.no_grad()
@@ -571,12 +649,13 @@ class UnifiedAetherLoop(nn.Module):
         self,
         labels: torch.Tensor,
         *,
-        num_steps: int = 20,
+        num_steps: int = 24,
         num_loops: int | None = None,
         cfg_scale: float = 2.0,
+        sampler: Literal["euler", "heun"] = "euler",
         noise: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Generate log-Mel spectrograms in ``[-1, 1]`` via Euler Flow-Matching."""
+        """Generate log-Mel spectrograms in ``[-1, 1]`` via Euler or 2nd-order Heun ODE."""
         b = labels.shape[0]
         device = labels.device
         x = (
@@ -586,19 +665,28 @@ class UnifiedAetherLoop(nn.Module):
         )
         dt = 1.0 / float(num_steps)
         null_labels = torch.full_like(labels, fill_value=self.audio_label_embed.null_class_id)
-        for step_idx in range(num_steps):
-            t = torch.full((b,), fill_value=float(step_idx) / float(num_steps), device=device)
+
+        def _guided_v(state: torch.Tensor, t_val: float) -> torch.Tensor:
+            t = torch.full((b,), fill_value=t_val, device=device)
             v_cond = self.forward_audio_gen(
-                x, t, labels, num_loops=num_loops, return_all_outputs=False
+                state, t, labels, num_loops=num_loops, return_all_outputs=False
             ).final_output
             if cfg_scale > 1.0:
                 v_uncond = self.forward_audio_gen(
-                    x, t, null_labels, num_loops=num_loops, return_all_outputs=False
+                    state, t, null_labels, num_loops=num_loops, return_all_outputs=False
                 ).final_output
-                v = v_uncond + cfg_scale * (v_cond - v_uncond)
+                return v_uncond + cfg_scale * (v_cond - v_uncond)
+            return v_cond
+
+        for step_idx in range(num_steps):
+            t_val = float(step_idx) / float(num_steps)
+            v1 = _guided_v(x, t_val)
+            if sampler == "heun" and step_idx < num_steps - 1:
+                x_pred = x + dt * v1
+                v2 = _guided_v(x_pred, min(1.0, t_val + dt))
+                x = x + 0.5 * dt * (v1 + v2)
             else:
-                v = v_cond
-            x = x + dt * v
+                x = x + dt * v1
         return x.clamp(-1.0, 1.0)
 
     @torch.no_grad()

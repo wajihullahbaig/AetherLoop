@@ -303,9 +303,10 @@ def main() -> int:
         "phase5_synthesis/cross_modal_summary.jpg": "cross_modal_summary.jpg",
         "phase5_capstone/*/plots/scene_to_audio_storyboard.jpg": "scene_to_audio_storyboard.jpg",
         "phase5_capstone/*/plots/audio_loop_refinement.jpg": "audio_loop_refinement.jpg",
-        "phase6_unified/*/plots/samples/epoch_*.jpg": "unified_aetherloop_samples.jpg",
-        "phase6_unified/*/plots/loss_curves.jpg": "unified_training_curves.jpg",
-        "phase6_unified/*/plots/metrics_overview.jpg": "unified_metrics_overview.jpg",
+        "phase6_unified/*/plots/samples/epoch_*.jpg": "unified_aetherloop_smoke_samples.jpg",
+        "phase6_unified_hq/*/plots/samples/epoch_*.jpg": "unified_aetherloop_hq_samples.jpg",
+        "phase6_unified_hq/*/plots/loss_curves.jpg": "unified_hq_training_curves.jpg",
+        "phase6_unified_hq/*/plots/metrics_overview.jpg": "unified_hq_metrics_overview.jpg",
     }
     for pattern, dest_name in copy_map.items():
         src = _latest_file(pattern)
@@ -315,6 +316,59 @@ def main() -> int:
             generated.append(dest)
         else:
             print(f"[skip] No match found for outputs/{pattern}")
+
+    # Build clean Before (2.7M Smoke) vs After (15.3M HQ) quantitative comparison chart
+    hq_cmp = DOCS_FIG_DIR / "before_vs_after_hq.jpg"
+    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.1))
+    fig.patch.set_facecolor("white")
+
+    # Panel 1: CIFAR-10 Classification Accuracy (%)
+    ax = axes[0]
+    b1 = ax.bar(["2.7M Smoke\n(160 steps/task)", "15.3M HQ\n(640 steps/task)"], [32.03, 53.32],
+                color=["#94a3b8", "#2563eb"], width=0.52, edgecolor="#1e293b", lw=0.8)
+    ax.set_ylabel("Top-1 Val Accuracy (%)", fontweight="bold")
+    ax.set_title("CIFAR-10 Classification ↑", fontweight="bold")
+    ax.set_ylim(0, 68)
+    ax.grid(True, axis="y", linestyle="--", alpha=0.35)
+    for b in b1:
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 1.2, f"{b.get_height():.1f}%",
+                ha="center", va="bottom", fontweight="bold", fontsize=9.5)
+
+    # Panel 2: Audio Spectrogram Error (lower is better)
+    ax = axes[1]
+    x = [0, 1]
+    w = 0.34
+    s1 = ax.bar([i - w / 2 for i in x], [0.1511, 0.1004], width=w, color="#94a3b8", edgecolor="#1e293b", lw=0.7, label="2.7M Smoke")
+    s2 = ax.bar([i + w / 2 for i in x], [0.0810, 0.0474], width=w, color="#7c3aed", edgecolor="#1e293b", lw=0.7, label="15.3M HQ")
+    ax.set_xticks(x)
+    ax.set_xticklabels(["Spectral Conv", "Mel L1"])
+    ax.set_ylabel("Error (lower is better)", fontweight="bold")
+    ax.set_title("Audio Mel Quality ↓ (Seam=1.001)", fontweight="bold")
+    ax.set_ylim(0, 0.20)
+    ax.grid(True, axis="y", linestyle="--", alpha=0.35)
+    ax.legend(fontsize=8.2)
+    for b in list(s1) + list(s2):
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.004, f"{b.get_height():.3f}",
+                ha="center", va="bottom", fontsize=8.0, fontweight="bold")
+
+    # Panel 3: Text Bits-Per-Character (lower is better)
+    ax = axes[2]
+    b3 = ax.bar(["2.7M Smoke\n(Gibberish)", "15.3M HQ\n(Pseudo-Shakespeare)"], [3.7341, 2.3870],
+                color=["#94a3b8", "#dc2626"], width=0.52, edgecolor="#1e293b", lw=0.8)
+    ax.set_ylabel("Val BPC (lower is better)", fontweight="bold")
+    ax.set_title("TinyShakespeare Text BPC ↓", fontweight="bold")
+    ax.set_ylim(0, 4.5)
+    ax.grid(True, axis="y", linestyle="--", alpha=0.35)
+    for b in b3:
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.08, f"{b.get_height():.2f}",
+                ha="center", va="bottom", fontweight="bold", fontsize=9.5)
+
+    fig.suptitle("Phase 6 Quality Upgrade: 2.7M Smoke Run vs. 15.3M HQ Unified Run (Single Shared Core)",
+                 fontsize=12.5, fontweight="bold", color="#0f172a")
+    fig.tight_layout(rect=(0, 0, 1, 0.92))
+    fig.savefig(hq_cmp, format="jpeg", dpi=180, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    generated.append(hq_cmp)
 
     print("\n=== Documentation Figures Saved ===")
     for p in generated:

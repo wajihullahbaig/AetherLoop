@@ -1,0 +1,91 @@
+# Phase 6 HQ: High-Quality Unified Multi-Modal AetherLoop (~16M params, 94% shared core)
+# Uses SmoothUnpatchifyCoda, patch_size=2 on CIFAR-10, EMA weights, logit-normal t,
+# Heun 2nd-order ODE sampling, full 50K CIFAR-10, and full TinyShakespeare (1.1 MB).
+
+experiment:
+  phase: "phase6_unified_hq"
+  run_name: "unified_aetherloop_hq_15m"
+  output_root: "outputs"
+
+compute:
+  device: "auto"
+  precision: "float16"      # Turing RTX 5000 native FP16 Tensor Cores (~4x faster than emulated bf16)
+  compile: false
+
+logging:
+  log_every_n_steps: 50
+  plot_every_n_steps: 400
+  plot_dpi: 150
+  ema_alpha: 0.15
+
+deep_supervision:
+  schedule: "exponential"
+  decay: 0.75
+  normalize: true
+
+model:
+  d_model: 512
+  n_heads: 8
+  ffn_mult: 4
+  core_depth: 3
+  num_loops: 3              # Effective depth: 3 * 3 = 9 AdaLN Transformer layers
+  dropout: 0.05
+  # Vision / Image Gen (full real CIFAR-10 32x32 RGB, patch_size=2 -> 256 tokens!)
+  image_channels: 3
+  image_size: 32
+  image_patch_size: 2
+  image_num_classes: 10
+  use_vision_prior: true
+  # Audio Gen (64x64 log-Mel + HPSS anchor, patch_size=4 -> 256 tokens)
+  mel_size: 64
+  audio_patch_size: 4
+  audio_num_classes: 8
+  use_hpss_anchor: true
+  hpss_kernel: 11
+  # Anti-choppiness spatial refinement Conv2d head on unpatchified images & spectrograms
+  use_spatial_refine: true
+  refine_channels: 64
+  # Text Gen (char-level causal LM on full TinyShakespeare)
+  max_text_len: 128
+  class_dropout_prob: 0.1
+  injection_mode: "add"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  gradient_checkpointing: false
+
+audio:
+  sample_rate: 16000
+  duration_seconds: 1.0
+  n_fft: 512
+  hop_length: 256
+  n_mels: 64
+  n_frames: 64
+
+dataset:
+  image_source: "cifar10"
+  audio_source: "synthetic"
+  horizontal_flip: true
+  image_train_samples: null   # All 50,000 real CIFAR-10 training images
+  image_val_samples: 1024
+  audio_train_samples: 2048
+  audio_val_samples: 256
+  text_seq_len: 128
+  text_train_samples: null    # Full TinyShakespeare (~1.1 MB)
+  text_val_samples: 256
+  batch_size: 64
+  num_workers: 0
+
+training:
+  epochs: 8
+  steps_per_epoch: 320        # 2,560 total steps (640/task at bs=64 -> 40,960 samples/task, ~9 min in FP16)
+  lr: 0.0004
+  warmup_steps: 160
+  weight_decay: 0.01
+  min_lr: 0.00001
+  ema_decay: 0.995
+  use_logit_normal_t: true
+  sampler: "heun"             # 2nd-order Heun ODE integration for sharper samples
+  num_inference_steps: 24
+  cfg_scale: 2.5
+  text_prompt: "First Citizen:\n"
+  text_max_new_tokens: 220

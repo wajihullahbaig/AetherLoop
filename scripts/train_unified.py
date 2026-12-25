@@ -13,6 +13,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import math
 import sys
 import textwrap
@@ -70,6 +71,46 @@ def _cycle(loader: DataLoader[Any]):
             yield batch
 
 
+def compute_patch_seam_ratio(x: torch.Tensor, patch_size: int) -> float:
+    """Measure patch-boundary choppiness: ratio of gradient energy ON vs. INSIDE patch borders.
+
+    Values near ``1.0`` indicate smooth continuous images/spectrograms; values ``> 1.25``
+    indicate visible checkerboard / patch-seam artifacts.
+    """
+    if patch_size <= 1 or x.shape[-1] <= patch_size or x.shape[-2] <= patch_size:
+        return 1.0
+    xf = x.detach().float()
+    dx = (xf[:, :, :, 1:] - xf[:, :, :, :-1]).abs()  # [B, C, H, W-1]
+    dy = (xf[:, :, 1:, :] - xf[:, :, :-1, :]).abs()  # [B, C, H-1, W]
+
+    bx_mask = torch.zeros(dx.shape[-1], dtype=torch.bool, device=xf.device)
+    bx_mask[patch_size - 1 :: patch_size] = True
+    by_mask = torch.zeros(dy.shape[-2], dtype=torch.bool, device=xf.device)
+    by_mask[patch_size - 1 :: patch_size] = True
+
+    border_energy = 0.5 * (dx[:, :, :, bx_mask].mean() + dy[:, :, by_mask, :].mean())
+    inner_energy = 0.5 * (dx[:, :, :, ~bx_mask].mean() + dy[:, :, ~by_mask, :].mean())
+    return float((border_energy / inner_energy.clamp(min=1e-6)).item())
+
+
+def _sample_fm_targets(
+    x_clean: torch.Tensor,
+    use_logit_normal_t: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Construct flow-matching targets with optional logit-normal timestep emphasis."""
+    if not use_logit_normal_t:
+        return compute_flow_matching_targets(x_clean)
+    b = x_clean.shape[0]
+    t = torch.sigmoid(torch.randn(b, device=x_clean.device, dtype=torch.float32)).clamp(1e-3, 1.0 - 1e-3)
+    return compute_flow_matching_targets(x_clean, t=t)
+
+
+def _update_ema(ema_model: nn.Module, model: nn.Module, decay: float) -> None:
+    with torch.no_grad():
+        for ema_p, p in zip(ema_model.parameters(), model.parameters()):
+            ema_p.data.mul_(decay).add_(p.data, alpha=1.0 - decay)
+
+
 def _save_unified_sample_panel(
     images_01: torch.Tensor,
     mels: torch.Tensor,
@@ -111,7 +152,7 @@ def _save_unified_sample_panel(
     # Bottom-right (cols 2-3): generated text + classification accuracy card
     ax_txt = fig.add_subplot(gs[1, 2:])
     ax_txt.axis("off")
-    wrapped = "\n".join(textwrap.wrap(generated_text.replace("\n", " / "), width=54)[:8])
+    wrapped = "\n".join(textwrap.wrap(generated_text.replace("\n", " / "), width=54)[:10])
     card = (
         f"Image Classification (CIFAR-10 Val Acc): {cls_acc * 100.0:.2f}%\n"
         f"--------------------------------------------------\n"
@@ -184,19 +225,23 @@ def train_unified_aetherloop(
 
     # 1. Image dataset (real CIFAR-10 or Flowers-102)
     img_source = str(ds_cfg.get("image_source", "cifar10"))
+    raw_img_tr = ds_cfg.get("image_train_samples", 4096)
+    raw_img_va = ds_cfg.get("image_val_samples", 512)
     img_train_ds = RGBImageGenDataset(
         source=img_source,  # type: ignore[arg-type]
         data_root=data_root,
         split="train",
         image_size=int(m_cfg.get("image_size", 32)),
-        max_samples=int(ds_cfg.get("image_train_samples", 4096)),
+        max_samples=int(raw_img_tr) if raw_img_tr is not None else None,
+        horizontal_flip=bool(ds_cfg.get("horizontal_flip", True)),
     )
     img_val_ds = RGBImageGenDataset(
         source=img_source,  # type: ignore[arg-type]
         data_root=data_root,
         split="val",
         image_size=int(m_cfg.get("image_size", 32)),
-        max_samples=int(ds_cfg.get("image_val_samples", 512)),
+        max_samples=int(raw_img_va) if raw_img_va is not None else None,
+        horizontal_flip=False,
     )
 
     # 2. Audio dataset (real ESC-50 when present, or synthetic fallback)
@@ -248,11 +293,13 @@ def train_unified_aetherloop(
 
     # 3. Text dataset (real TinyShakespeare if downloaded, else built-in excerpt)
     seq_len = int(ds_cfg.get("text_seq_len", m_cfg.get("max_text_len", 64)))
+    raw_txt_tr = ds_cfg.get("text_train_samples", 1024)
+    raw_txt_va = ds_cfg.get("text_val_samples", 128)
     txt_train_ds, txt_source = CharTextDataset.from_data_root(
         data_root=data_root,
         seq_len=seq_len,
         split="train",
-        max_samples=int(ds_cfg.get("text_train_samples", 1024)),
+        max_samples=int(raw_txt_tr) if raw_txt_tr is not None else None,
         allow_fallback=allow_text_fallback,
     )
     txt_val_ds, _ = CharTextDataset.from_data_root(
@@ -260,7 +307,7 @@ def train_unified_aetherloop(
         seq_len=seq_len,
         split="val",
         tokenizer=txt_train_ds.tokenizer,
-        max_samples=int(ds_cfg.get("text_val_samples", 128)),
+        max_samples=int(raw_txt_va) if raw_txt_va is not None else None,
         allow_fallback=allow_text_fallback,
     )
     tokenizer = txt_train_ds.tokenizer
@@ -282,6 +329,16 @@ def train_unified_aetherloop(
         audio_num_classes=aud_train_ds.num_classes,
     ).to(device)
     p_stats = model.parameter_breakdown()
+
+    tr_cfg = config["training"]
+    ema_decay = float(tr_cfg.get("ema_decay", 0.0))
+    use_ema = ema_decay > 0.0
+    ema_model: UnifiedAetherLoop | None = (
+        copy.deepcopy(model).eval() if use_ema else None
+    )
+    use_logit_normal_t = bool(tr_cfg.get("use_logit_normal_t", False))
+    sampler = str(tr_cfg.get("sampler", "euler"))
+    warmup_steps = int(tr_cfg.get("warmup_steps", 0))
 
     ds_cfg_loss = config["deep_supervision"]
     num_cfg = config["numerics"]
@@ -307,7 +364,6 @@ def train_unified_aetherloop(
         check_finite=bool(num_cfg.get("check_finite_loss", True)),
     )
 
-    tr_cfg = config["training"]
     epochs = int(tr_cfg["epochs"])
     steps_per_epoch = int(tr_cfg.get("steps_per_epoch", 64))
     num_inf_steps = int(tr_cfg.get("num_inference_steps", 15))
@@ -315,18 +371,33 @@ def train_unified_aetherloop(
     prompt_str = str(tr_cfg.get("text_prompt", "First Citizen:\n"))
     max_new_tokens = int(tr_cfg.get("text_max_new_tokens", 96))
 
+    base_lr = float(tr_cfg["lr"])
+    min_lr = float(tr_cfg.get("min_lr", 1e-5))
     optimizer = torch.optim.AdamW(
         model.parameters(),
-        lr=float(tr_cfg["lr"]),
+        lr=base_lr,
         weight_decay=float(tr_cfg["weight_decay"]),
     )
     total_steps = max(1, epochs * steps_per_epoch)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=total_steps, eta_min=float(tr_cfg.get("min_lr", 1e-5))
-    )
+
+    def _lr_lambda(step: int) -> float:
+        if warmup_steps > 0 and step < warmup_steps:
+            return float(step + 1) / float(max(1, warmup_steps))
+        progress = float(step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+        progress = min(max(progress, 0.0), 1.0)
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        min_ratio = min_lr / max(base_lr, 1e-12)
+        return min_ratio + (1.0 - min_ratio) * cosine
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_lambda)
     guard = NonFiniteGuard(
         max_consecutive_bad_steps=int(num_cfg.get("max_consecutive_non_finite_steps", 5)),
         raise_on_exceed=True,
+    )
+    scaler: torch.amp.GradScaler | None = (
+        torch.amp.GradScaler("cuda")
+        if device.type == "cuda" and precision == "float16"
+        else None
     )
     max_grad_norm = float(num_cfg.get("max_grad_norm", 1.0))
     log_every = max(1, int(log_cfg.get("log_every_n_steps", 25)))
@@ -366,7 +437,7 @@ def train_unified_aetherloop(
                     imgs = batch["image"].to(device, non_blocking=True)
                     labels = batch["label"].to(device, non_blocking=True)
                     bs = imgs.shape[0]
-                    x_t, t, v_tgt = compute_flow_matching_targets(imgs)
+                    x_t, t, v_tgt = _sample_fm_targets(imgs, use_logit_normal_t=use_logit_normal_t)
                     with amp_autocast(device, precision):
                         out = model.forward_image_gen(x_t, t, labels, return_all_outputs=True)
                         ds_res = flow_criterion(out.loop_outputs, v_tgt)
@@ -375,7 +446,7 @@ def train_unified_aetherloop(
                     mels = batch["mel"].to(device, non_blocking=True)
                     labels = batch["label"].to(device, non_blocking=True)
                     bs = mels.shape[0]
-                    mel_t, t, v_tgt = compute_flow_matching_targets(mels)
+                    mel_t, t, v_tgt = _sample_fm_targets(mels, use_logit_normal_t=use_logit_normal_t)
                     with amp_autocast(device, precision):
                         out = model.forward_audio_gen(mel_t, t, labels, return_all_outputs=True)
                         ds_res = flow_criterion(out.loop_outputs, v_tgt)
@@ -392,17 +463,23 @@ def train_unified_aetherloop(
                     continue
 
                 loss_val = float(ds_res.total_loss.detach().item())
-                ds_res.total_loss.backward()
+                if scaler is not None:
+                    scaler.scale(ds_res.total_loss).backward()
+                else:
+                    ds_res.total_loss.backward()
                 stepped, grad_health = guard.step_or_skip(
                     optimizer=optimizer,
                     model=model,
                     max_grad_norm=max_grad_norm,
                     core_module=model.core,
+                    scaler=scaler,
                 )
                 if not stepped:
                     continue
 
                 core_gn = float(grad_health.core_norm or 0.0)
+                if ema_model is not None:
+                    _update_ema(ema_model, model, ema_decay)
                 scheduler.step()
                 global_step += 1
 
@@ -432,7 +509,8 @@ def train_unified_aetherloop(
                     plotter.plot_from_jsonl(run_paths.metrics_jsonl)
 
             # --- Multi-modal validation across all 4 tasks ---
-            model.eval()
+            eval_model = ema_model if ema_model is not None else model
+            eval_model.eval()
             cls_correct = 0
             cls_total = 0
             cls_loss_acc = 0.0
@@ -453,14 +531,14 @@ def train_unified_aetherloop(
                     if real_img_sample is None:
                         real_img_sample = denormalize_rgb(imgs[:32].float().cpu())
                     with amp_autocast(device, precision):
-                        out_c = model.forward_image_cls(imgs, return_all_outputs=True)
+                        out_c = eval_model.forward_image_cls(imgs, return_all_outputs=True)
                         cls_loss_acc += float(cls_criterion(out_c.loop_outputs, labels).total_loss.item())
                         preds = out_c.final_output.argmax(dim=-1)
                         cls_correct += int((preds == labels).sum().item())
                         cls_total += int(labels.numel())
 
                         x_t, t, v_tgt = compute_flow_matching_targets(imgs)
-                        out_g = model.forward_image_gen(x_t, t, labels, return_all_outputs=True)
+                        out_g = eval_model.forward_image_gen(x_t, t, labels, return_all_outputs=True)
                         imggen_loss_acc += float(flow_criterion(out_g.loop_outputs, v_tgt).total_loss.item())
                     n_img_val += 1
 
@@ -469,7 +547,7 @@ def train_unified_aetherloop(
                     labels = batch["label"].to(device)
                     mel_t, t, v_tgt = compute_flow_matching_targets(mels)
                     with amp_autocast(device, precision):
-                        out_a = model.forward_audio_gen(mel_t, t, labels, return_all_outputs=True)
+                        out_a = eval_model.forward_audio_gen(mel_t, t, labels, return_all_outputs=True)
                         audgen_loss_acc += float(flow_criterion(out_a.loop_outputs, v_tgt).total_loss.item())
                     t_v = t.view(-1, 1, 1, 1)
                     pred_mel = (mel_t + (1.0 - t_v) * out_a.final_output.float()).clamp(-1.0, 1.0)
@@ -481,7 +559,7 @@ def train_unified_aetherloop(
                     inp = batch["input_ids"].to(device)
                     tgt = batch["target_ids"].to(device)
                     with amp_autocast(device, precision):
-                        out_t = model.forward_text_gen(inp, return_all_outputs=True)
+                        out_t = eval_model.forward_text_gen(inp, return_all_outputs=True)
                         txt_loss_acc += float(text_criterion(out_t.loop_outputs, tgt).total_loss.item())
                     n_txt_val += 1
 
@@ -492,23 +570,26 @@ def train_unified_aetherloop(
             txt_val_loss = txt_loss_acc / max(n_txt_val, 1)
             mean_val_loss = 0.25 * (cls_val_loss + imggen_val_loss + audgen_val_loss + txt_val_loss)
 
-            # Generate all 3 generative modalities
+            # Generate all 3 generative modalities (use EMA model when active)
             img_vis_labels = torch.tensor([0, 1, 2, 7], dtype=torch.long, device=device) % model.image_num_classes
             aud_vis_labels = torch.tensor([0, 3], dtype=torch.long, device=device) % model.audio_num_classes
             prompt_ids = tokenizer.encode(prompt_str).unsqueeze(0).to(device)
 
             with amp_autocast(device, precision):
-                gen_imgs_m11 = model.sample_images(
-                    img_vis_labels, num_steps=num_inf_steps, cfg_scale=cfg_scale
+                gen_imgs_m11 = eval_model.sample_images(
+                    img_vis_labels, num_steps=num_inf_steps, cfg_scale=cfg_scale, sampler=sampler  # type: ignore[arg-type]
                 )
-                gen_mels = model.sample_audio(
-                    aud_vis_labels, num_steps=num_inf_steps, cfg_scale=cfg_scale
+                gen_mels = eval_model.sample_audio(
+                    aud_vis_labels, num_steps=num_inf_steps, cfg_scale=cfg_scale, sampler=sampler  # type: ignore[arg-type]
                 )
-                gen_ids = model.generate_text(
-                    prompt_ids, max_new_tokens=max_new_tokens, temperature=0.8, top_k=12
+                gen_ids = eval_model.generate_text(
+                    prompt_ids, max_new_tokens=max_new_tokens, temperature=0.75, top_k=12
                 )
 
             gen_imgs_01 = denormalize_rgb(gen_imgs_m11.float().cpu())
+            gen_mels_cpu = gen_mels.float().cpu()
+            img_seam = compute_patch_seam_ratio(gen_imgs_01, model.image_patch_size)
+            aud_seam = compute_patch_seam_ratio(gen_mels_cpu, model.audio_patch_size)
             generated_text = tokenizer.decode(gen_ids[0].cpu())
             color_stats = (
                 compute_color_channel_stats(gen_imgs_01, real_img_sample)
@@ -518,7 +599,7 @@ def train_unified_aetherloop(
 
             sample_jpg = _save_unified_sample_panel(
                 images_01=gen_imgs_01,
-                mels=gen_mels.float().cpu(),
+                mels=gen_mels_cpu,
                 generated_text=generated_text,
                 cls_acc=cls_val_acc,
                 epoch=epoch,
@@ -535,7 +616,9 @@ def train_unified_aetherloop(
                 "cls_val_loss": cls_val_loss,
                 "imggen_val_loss": imggen_val_loss,
                 "color_mean_l1": color_stats["color_mean_l1"],
+                "img_seam_ratio": img_seam,
                 "audgen_val_loss": audgen_val_loss,
+                "aud_seam_ratio": aud_seam,
                 "spectral_convergence": aud_sc_acc / max(n_aud_val, 1),
                 "mel_l1": aud_l1_acc / max(n_aud_val, 1),
                 "text_val_loss": txt_val_loss,
@@ -549,6 +632,7 @@ def train_unified_aetherloop(
             ckpt = {
                 "epoch": epoch,
                 "model_state_dict": model.state_dict(),
+                "ema_state_dict": ema_model.state_dict() if ema_model is not None else None,
                 "val_loss": mean_val_loss,
                 "metrics": final_metrics,
                 "vocab": tokenizer.itos,

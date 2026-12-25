@@ -127,3 +127,34 @@ def test_char_text_dataset_roundtrip() -> None:
     item = ds[0]
     assert item["input_ids"].shape == (16,)
     assert item["target_ids"].shape == (16,)
+
+
+def test_unified_spatial_refine_and_heun_sampler() -> None:
+    """SmoothUnpatchifyCoda + 2nd-order Heun sampler produce finite bounded outputs."""
+    model = UnifiedAetherLoop(
+        d_model=32,
+        n_heads=4,
+        ffn_mult=2,
+        core_depth=1,
+        default_num_loops=2,
+        image_channels=3,
+        image_size=16,
+        image_patch_size=2,
+        image_num_classes=5,
+        use_vision_prior=True,
+        mel_size=16,
+        audio_patch_size=4,
+        audio_num_classes=4,
+        use_hpss_anchor=True,
+        hpss_kernel=3,
+        use_spatial_refine=True,
+        refine_channels=16,
+        vocab_size=32,
+        max_text_len=16,
+    ).eval()
+    imgs = model.sample_images(torch.tensor([0, 1]), num_steps=3, sampler="heun", cfg_scale=2.0)
+    assert imgs.shape == (2, 3, 16, 16)
+    assert torch.isfinite(imgs).all()
+    mels = model.sample_audio(torch.tensor([0, 2]), num_steps=3, sampler="heun", cfg_scale=2.0)
+    assert mels.shape == (2, 1, 16, 16)
+    assert torch.isfinite(mels).all()
