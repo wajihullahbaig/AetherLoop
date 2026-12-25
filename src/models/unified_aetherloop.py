@@ -28,6 +28,7 @@ from src.core.looped_block import GateMode, InjectionMode
 from src.models.image_loop_dit import (
     LabelEmbedder,
     PatchEmbedPrelude,
+    SmoothUnpatchifyCoda,
     TimestepEmbedder,
     UnpatchifyCoda,
 )
@@ -163,49 +164,6 @@ class UnifiedTaskOutput:
     task: TaskName
     final_output: torch.Tensor
     loop_outputs: list[torch.Tensor]
-
-
-class SmoothUnpatchifyCoda(nn.Module):
-    """Unpatchifies tokens and applies a residual 3x3 Conv2d refinement to eliminate patch seams.
-
-    Input:  ``[B, N, D]`` patch tokens
-    Output: ``[B, C, H, W]`` spatially smooth RGB image or spectrogram velocity field
-    """
-
-    def __init__(
-        self,
-        d_model: int,
-        out_channels: int,
-        patch_size: int,
-        grid_size: int,
-        refine_channels: int = 64,
-    ) -> None:
-        super().__init__()
-        self.base = UnpatchifyCoda(
-            d_model=d_model,
-            out_channels=out_channels,
-            patch_size=patch_size,
-            grid_size=grid_size,
-        )
-        groups = min(8, refine_channels)
-        while refine_channels % groups != 0 and groups > 1:
-            groups -= 1
-        self.refine = nn.Sequential(
-            nn.Conv2d(out_channels, refine_channels, kernel_size=3, padding=1),
-            nn.GroupNorm(groups, refine_channels),
-            nn.SiLU(),
-            nn.Conv2d(refine_channels, refine_channels, kernel_size=3, padding=1),
-            nn.GroupNorm(groups, refine_channels),
-            nn.SiLU(),
-            nn.Conv2d(refine_channels, out_channels, kernel_size=3, padding=1),
-        )
-        # Zero-init residual projection so initial behavior matches UnpatchifyCoda cleanly.
-        nn.init.zeros_(self.refine[-1].weight)
-        nn.init.zeros_(self.refine[-1].bias)
-
-    def forward(self, tokens: torch.Tensor) -> torch.Tensor:
-        base_map = self.base(tokens)
-        return base_map + self.refine(base_map)
 
 
 class UnifiedAetherLoop(nn.Module):

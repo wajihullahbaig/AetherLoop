@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import math
 import sys
 import time
 from collections.abc import Sequence
@@ -62,6 +63,34 @@ def _update_ema(ema_model: nn.Module, model: nn.Module, decay: float) -> None:
     with torch.no_grad():
         for ema_p, p in zip(ema_model.parameters(), model.parameters()):
             ema_p.data.mul_(decay).add_(p.data, alpha=1.0 - decay)
+
+
+def _compute_patch_seam_ratio(x: torch.Tensor, patch_size: int) -> float:
+    """Gradient energy ratio ON vs. INSIDE patch boundaries (1.0 = seamless, >1.25 = blocky)."""
+    if patch_size <= 1 or x.shape[-1] <= patch_size or x.shape[-2] <= patch_size:
+        return 1.0
+    xf = x.detach().float()
+    dx = (xf[:, :, :, 1:] - xf[:, :, :, :-1]).abs()
+    dy = (xf[:, :, 1:, :] - xf[:, :, :-1, :]).abs()
+    bx = torch.zeros(dx.shape[-1], dtype=torch.bool, device=xf.device)
+    bx[patch_size - 1 :: patch_size] = True
+    by = torch.zeros(dy.shape[-2], dtype=torch.bool, device=xf.device)
+    by[patch_size - 1 :: patch_size] = True
+    border_e = 0.5 * (dx[:, :, :, bx].mean() + dy[:, :, by, :].mean())
+    inner_e = 0.5 * (dx[:, :, :, ~bx].mean() + dy[:, :, ~by, :].mean())
+    return float((border_e / inner_e.clamp(min=1e-6)).item())
+
+
+def _sample_fm_targets(
+    x_clean: torch.Tensor,
+    use_logit_normal_t: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    if not use_logit_normal_t:
+        return compute_flow_matching_targets(x_clean)
+    t = torch.sigmoid(
+        torch.randn(x_clean.shape[0], device=x_clean.device, dtype=torch.float32)
+    ).clamp(1e-3, 1.0 - 1e-3)
+    return compute_flow_matching_targets(x_clean, t=t)
 
 
 def _extract_patch_features(images_01: torch.Tensor) -> torch.Tensor:
@@ -207,21 +236,38 @@ def train_image_loop_dit(
     ema_decay = float(tr_cfg.get("ema_decay", 0.995))
     num_inf_steps = int(tr_cfg.get("num_inference_steps", 20))
     cfg_scale = float(tr_cfg.get("cfg_scale", 2.0))
+    sampler = str(tr_cfg.get("sampler", "euler"))
+    use_logit_normal_t = bool(tr_cfg.get("use_logit_normal_t", False))
+    warmup_steps = int(tr_cfg.get("warmup_steps", 0))
     save_samples_every = max(1, int(tr_cfg.get("save_samples_every_n_epochs", 2)))
     num_vis = int(tr_cfg.get("num_visual_samples", 16))
 
+    base_lr = float(tr_cfg["lr"])
+    min_lr = float(tr_cfg.get("min_lr", 1e-5))
     optimizer = torch.optim.AdamW(
         model.parameters(),
-        lr=float(tr_cfg["lr"]),
+        lr=base_lr,
         weight_decay=float(tr_cfg["weight_decay"]),
     )
     total_steps = max(1, epochs * len(train_loader))
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=total_steps, eta_min=float(tr_cfg.get("min_lr", 1e-5))
-    )
+
+    def _lr_lambda(step: int) -> float:
+        if warmup_steps > 0 and step < warmup_steps:
+            return float(step + 1) / float(max(1, warmup_steps))
+        progress = min(max(float(step - warmup_steps) / float(max(1, total_steps - warmup_steps)), 0.0), 1.0)
+        cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+        min_ratio = min_lr / max(base_lr, 1e-12)
+        return min_ratio + (1.0 - min_ratio) * cosine
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_lambda)
     guard = NonFiniteGuard(
         max_consecutive_bad_steps=int(num_cfg.get("max_consecutive_non_finite_steps", 5)),
         raise_on_exceed=True,
+    )
+    scaler: torch.amp.GradScaler | None = (
+        torch.amp.GradScaler("cuda")
+        if device.type == "cuda" and precision == "float16"
+        else None
     )
     max_grad_norm = float(num_cfg.get("max_grad_norm", 1.0))
     log_every = max(1, int(log_cfg.get("log_every_n_steps", 50)))
@@ -265,7 +311,7 @@ def train_image_loop_dit(
                 labels = batch["label"].to(device, non_blocking=True)
                 priors = batch["priors"].to(device, non_blocking=True) if "priors" in batch else None
 
-                x_t, t, v_target = compute_flow_matching_targets(x_clean)
+                x_t, t, v_target = _sample_fm_targets(x_clean, use_logit_normal_t=use_logit_normal_t)
 
                 optimizer.zero_grad(set_to_none=True)
                 with amp_autocast(device, precision):
@@ -276,12 +322,16 @@ def train_image_loop_dit(
                 if not guard.check_loss(loss, context=f"step_{global_step}_fm_loss"):
                     continue
 
-                loss.backward()
+                if scaler is not None:
+                    scaler.scale(loss).backward()
+                else:
+                    loss.backward()
                 stepped, grad_health = guard.step_or_skip(
                     optimizer=optimizer,
                     model=model,
                     max_grad_norm=max_grad_norm,
                     core_module=model.core,
+                    scaler=scaler,
                 )
                 if not stepped:
                     continue
@@ -349,18 +399,21 @@ def train_image_loop_dit(
                         vis_labels,
                         num_steps=num_inf_steps,
                         cfg_scale=cfg_scale,
+                        sampler=sampler,
                         noise=vis_noise,
                     )
                 gen_01 = denormalize_rgb(gen_m11.float().cpu())
                 loop_prog_01 = [denormalize_rgb(p.float().cpu()) for p in loop_prog_m11]
 
                 color_stats = compute_color_channel_stats(gen_01, real_val_01)
+                img_seam = _compute_patch_seam_ratio(gen_01, model.patch_size)
                 proxy_fid = compute_feature_frechet_distance(
                     _extract_patch_features(real_val_01),
                     _extract_patch_features(gen_01),
                 )
                 val_metrics["proxy_fid"] = proxy_fid
                 val_metrics["color_mean_l1"] = color_stats["color_mean_l1"]
+                val_metrics["img_seam_ratio"] = img_seam
 
                 save_rgb_generation_panel(
                     sample_grid_01=gen_01,

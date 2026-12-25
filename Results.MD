@@ -50,18 +50,40 @@ Pixel-space `VisionIGSL` dewarping ($T_{\text{vis}}=3$) coupled with a token-spa
 
 ### Phase 3: Color Image Generation (`ImageLoopDiT` on Real CIFAR-10)
 
-Weight-tied AdaLN-DiT ($T=4$, `2,625,329` params) trained with Flow-Matching on **real CIFAR-10** ($32\times32$ RGB, 25,000 train / 1,024 val, 15 epochs, `bfloat16`).
+#### 3A. Baseline Run (`configs/phase3_image_loop_dit.yaml`, 2.63M params, 15 ep, 25K imgs)
 
 * **Final Validation:** `val_loss=0.2067` | `proxy_fid=0.5302` | `color_mean_l1=0.0230` | `peak_vram=1,145.2 MB`
 * **Per-Loop Refinement (Final Val):** `t1=0.2125 -> t2=0.2060 -> t3=0.2053 -> t4=0.2053`
+* **Visual Verdict:** *Blurry/noisy color blobs with visible 4×4 patch seams.*
 
-**Matched-FLOPs Benchmark ($S \times T = 40$ core passes):**
+**Baseline Matched-FLOPs Benchmark ($S \times T = 40$ core passes):**
 
 | Configuration | Proxy FID $\downarrow$ | Color Mean L1 $\downarrow$ | Color Std L1 $\downarrow$ | Latency / Batch |
 | :--- | :---: | :---: | :---: | :---: |
 | `S=40, T=1` | **0.12** | 0.0081 | **0.0150** | 1,175.7 ms |
 | `S=20, T=2` | **0.12** | 0.0088 | 0.0219 | 1,164.9 ms |
 | `S=10, T=4` | 0.17 | **0.0057** | 0.0485 | **1,077.4 ms** |
+
+#### 3B. Deep FP16 Run (`configs/phase3_image_loop_dit_deep.yaml`, 5.90M params, 40 ep, full 50K imgs)
+
+Added **`SmoothUnpatchifyCoda`** (residual 3×3 `Conv2d` refinement), **native Turing FP16 `GradScaler`**, **logit-normal timestep sampling**, **LR warmup**, **EMA (`0.997`)**, and **2nd-order Heun ODE** (32 steps).
+
+* **Best Validation:** **`val_loss=0.1917`** | Final `val_loss=0.1992` | `proxy_fid=0.6093` | `color_mean_l1=0.0234` | **`img_seam_ratio=1.1777`** (down from `1.9604` at epoch 5!) | `peak_vram=5,173.7 MB` | wall-clock `2h 14m`
+* **Per-Loop Refinement (Final Val):** `t1=0.2092 -> t2=0.1981 -> t3=0.1972 -> t4=0.1972` (**-5.7%** from loop 1 to loop 4)
+
+**Deep Matched-FLOPs Benchmark ($S \times T = 40$ core passes):**
+
+| Configuration | Proxy FID $\downarrow$ | Color Mean L1 $\downarrow$ | Color Std L1 $\downarrow$ | Latency / Batch |
+| :--- | :---: | :---: | :---: | :---: |
+| `S=40, T=1` | **0.14** | **0.0044** | 0.0085 | 1,512.5 ms |
+| **`S=20, T=2`** | **0.14** | 0.0045 | **0.0084** | 1,280.4 ms (**-15.3%**) |
+| **`S=10, T=4`** | **0.14** | 0.0050 | 0.0151 | **1,166.7 ms (-22.9%)** |
+
+* **Honest Visual Verdict:** Major leap from unrecognizable noise to **smooth, recognizable objects on clean backgrounds**: `airplane` (sky/horizon/wings/fuselage), `ship` (hull + ocean wake), `truck` (red body + wheels), `dog` (white face on crimson backdrop), `bird` (blue silhouette over grass), and `car` (studio profile). `cat`, `deer`, `horse`, and `frog` remain coarse/painterly. Validation loss plateaued around `0.192–0.199` between epochs 26–40, showing this `5.9M / patch_size=4` setup reached its capacity ceiling; pushing further requires higher spatial resolution (`patch_size=2` / multi-scale U-Net) or larger capacity.
+
+![Phase 3 Deep CIFAR-10 Samples](./docs/figures/phase3_deep_cifar10_samples.jpg)
+
+![Phase 3 Deep Matched-FLOPs Benchmark](./docs/figures/phase3_deep_flops_benchmark.jpg)
 
 ---
 
@@ -175,7 +197,7 @@ This section tracks full **real-world open-source dataset** runs (each strictly 
 | **Phase 1: Vision IGSL** | Fashion-MNIST (warped) | ~35 MB | Downloaded / Pending run | *TBD* | `python scripts/download_data.py --dataset fashion_mnist` |
 | **Phase 2: Dual-Space OCR** | EMNIST Balanced | ~560 MB | Pending download & run | *TBD (CER / WER / EPE)* | `python scripts/download_data.py --dataset emnist` |
 | **Phase 2: Dual-Space OCR** | IIIT5K-Words | ~100 MB | Pending download & run | *TBD (CER / WER)* | `python scripts/download_data.py --dataset iiit5k` |
-| **Phase 3: ImageLoop-DiT** | CIFAR-10 (32×32 RGB) | ~170 MB | **Completed** | Val Loss `0.2067`, Proxy FID `0.5302`, Color L1 `0.0230`; `S=20,T=2` FID `0.12` | `python scripts/train_image_gen.py --config configs/phase3_image_loop_dit.yaml --benchmark-flops` |
+| **Phase 3: ImageLoop-DiT** | CIFAR-10 (32×32 RGB, 50K) | ~170 MB | **Deep Run Done (5.9M, 40 ep)** | Best Val Loss **`0.1917`**, Seam **`1.18`**, `S=20,T=2` FID `0.14` (15.3% faster) | `python scripts/train_image_gen.py --config configs/phase3_image_loop_dit_deep.yaml --benchmark-flops` |
 | **Phase 3: ImageLoop-DiT** | Oxford-102 Flowers | ~340 MB | Pending download & run | *TBD (Proxy FID / Color L1 / SSIM)* | `python scripts/download_data.py --dataset flowers102` |
 | **Phase 4: AudioLoop-DiT** | ESC-50 (2,000 × 5s WAV) | ~600 MB | Pending download & run | *TBD (Spectral Conv / Mel L1 / Proxy FAD)* | `python scripts/download_data.py --dataset esc50` |
 | **Phase 6: Unified (Image)** | CIFAR-10 (real, 50K) | ~170 MB | **HQ Run Done (15.3M)** | Cls Acc **`53.32%`**, Gen Loss `0.2284`, Seam `1.22` (8 ep / 640 steps/task) | `python scripts/train_unified.py --config configs/phase6_unified_hq.yaml` |

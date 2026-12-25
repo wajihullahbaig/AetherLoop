@@ -7,6 +7,11 @@ experiment:
   phase: "phase4_audio_loop_deep"
   run_name: "audioloop_dit_deep_t4"
 
+compute:
+  device: "auto"
+  precision: "float16"      # Native Turing FP16 Tensor Cores (~4x faster than emulated bf16)
+  compile: false
+
 audio:
   sample_rate: 16000
   duration_seconds: 1.0
@@ -41,6 +46,8 @@ model:
   class_dropout_prob: 0.1
   dropout: 0.0
   use_hpss_anchor: true
+  use_spatial_refine: true
+  refine_channels: 64
   injection_mode: "add"
   gate_mode: "residual"
   gate_bias_init: 0.0

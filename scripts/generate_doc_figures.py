@@ -303,6 +303,8 @@ def main() -> int:
         "phase5_synthesis/cross_modal_summary.jpg": "cross_modal_summary.jpg",
         "phase5_capstone/*/plots/scene_to_audio_storyboard.jpg": "scene_to_audio_storyboard.jpg",
         "phase5_capstone/*/plots/audio_loop_refinement.jpg": "audio_loop_refinement.jpg",
+        "phase3_image_loop_dit_deep/*/plots/samples/epoch_*.jpg": "phase3_deep_cifar10_samples.jpg",
+        "phase3_image_loop_dit_deep/*/plots/flops_matched_benchmark.jpg": "phase3_deep_flops_benchmark.jpg",
         "phase6_unified/*/plots/samples/epoch_*.jpg": "unified_aetherloop_smoke_samples.jpg",
         "phase6_unified_hq/*/plots/samples/epoch_*.jpg": "unified_aetherloop_hq_samples.jpg",
         "phase6_unified_hq/*/plots/loss_curves.jpg": "unified_hq_training_curves.jpg",

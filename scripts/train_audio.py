@@ -228,6 +228,11 @@ def train_audio_loop_dit(
         max_consecutive_bad_steps=int(num_cfg.get("max_consecutive_non_finite_steps", 5)),
         raise_on_exceed=True,
     )
+    scaler: torch.amp.GradScaler | None = (
+        torch.amp.GradScaler("cuda")
+        if device.type == "cuda" and precision == "float16"
+        else None
+    )
     max_grad_norm = float(num_cfg.get("max_grad_norm", 1.0))
     log_every = max(1, int(log_cfg.get("log_every_n_steps", 20)))
     plot_every = max(1, int(log_cfg.get("plot_every_n_steps", 100)))
@@ -276,12 +281,16 @@ def train_audio_loop_dit(
                 if not guard.check_loss(loss, context=f"step_{global_step}_audio_loss"):
                     continue
 
-                loss.backward()
+                if scaler is not None:
+                    scaler.scale(loss).backward()
+                else:
+                    loss.backward()
                 stepped, grad_health = guard.step_or_skip(
                     optimizer=optimizer,
                     model=model,
                     max_grad_norm=max_grad_norm,
                     core_module=model.core,
+                    scaler=scaler,
                 )
                 if not stepped:
                     continue

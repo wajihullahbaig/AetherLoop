@@ -270,6 +270,48 @@ class UnpatchifyCoda(nn.Module):
         return img.view(b, c, g * p, g * p)
 
 
+class SmoothUnpatchifyCoda(nn.Module):
+    """Unpatchifies tokens and applies a residual 3x3 Conv2d refinement to remove patch seams.
+
+    Input:  ``[B, N, D]`` patch tokens
+    Output: ``[B, C, H, W]`` spatially smooth RGB image or spectrogram velocity field
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        out_channels: int,
+        patch_size: int,
+        grid_size: int,
+        refine_channels: int = 64,
+    ) -> None:
+        super().__init__()
+        self.base = UnpatchifyCoda(
+            d_model=d_model,
+            out_channels=out_channels,
+            patch_size=patch_size,
+            grid_size=grid_size,
+        )
+        groups = min(8, refine_channels)
+        while refine_channels % groups != 0 and groups > 1:
+            groups -= 1
+        self.refine = nn.Sequential(
+            nn.Conv2d(out_channels, refine_channels, kernel_size=3, padding=1),
+            nn.GroupNorm(groups, refine_channels),
+            nn.SiLU(),
+            nn.Conv2d(refine_channels, refine_channels, kernel_size=3, padding=1),
+            nn.GroupNorm(groups, refine_channels),
+            nn.SiLU(),
+            nn.Conv2d(refine_channels, out_channels, kernel_size=3, padding=1),
+        )
+        nn.init.zeros_(self.refine[-1].weight)
+        nn.init.zeros_(self.refine[-1].bias)
+
+    def forward(self, tokens: torch.Tensor) -> torch.Tensor:
+        base_map = self.base(tokens)
+        return base_map + self.refine(base_map)
+
+
 @dataclass
 class ImageLoopDiTOutput:
     """Outputs from a single denoising step of ``ImageLoopDiT``."""
@@ -306,6 +348,8 @@ class ImageLoopDiT(nn.Module):
         class_dropout_prob: float = 0.1,
         dropout: float = 0.0,
         prior_channels: int = 0,
+        use_spatial_refine: bool = False,
+        refine_channels: int = 64,
         injection_mode: InjectionMode = "add",
         gate_mode: GateMode = "residual",
         gate_bias_init: float = 0.0,
@@ -351,12 +395,21 @@ class ImageLoopDiT(nn.Module):
             core_depth=core_depth,
             dropout=dropout,
         )
-        coda = UnpatchifyCoda(
-            d_model=d_model,
-            out_channels=in_channels,
-            patch_size=patch_size,
-            grid_size=prelude.grid_size,
-        )
+        if use_spatial_refine:
+            coda: nn.Module = SmoothUnpatchifyCoda(
+                d_model=d_model,
+                out_channels=in_channels,
+                patch_size=patch_size,
+                grid_size=prelude.grid_size,
+                refine_channels=refine_channels,
+            )
+        else:
+            coda = UnpatchifyCoda(
+                d_model=d_model,
+                out_channels=in_channels,
+                patch_size=patch_size,
+                grid_size=prelude.grid_size,
+            )
 
         self.loop_engine = LoopedBlock(
             prelude=prelude,
@@ -401,6 +454,8 @@ class ImageLoopDiT(nn.Module):
             class_dropout_prob=float(m_cfg.get("class_dropout_prob", 0.1)),
             dropout=float(m_cfg.get("dropout", 0.0)),
             prior_channels=prior_channels,
+            use_spatial_refine=bool(m_cfg.get("use_spatial_refine", False)),
+            refine_channels=int(m_cfg.get("refine_channels", 64)),
             injection_mode=m_cfg.get("injection_mode", "add"),
             gate_mode=m_cfg.get("gate_mode", "residual"),
             gate_bias_init=float(m_cfg.get("gate_bias_init", 0.0)),
@@ -449,10 +504,11 @@ class ImageLoopDiT(nn.Module):
         num_steps: int = 20,
         num_loops: int | None = None,
         cfg_scale: float = 2.0,
+        sampler: str = "euler",
         priors: torch.Tensor | None = None,
         noise: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Generate full-color RGB images in ``[-1, 1]`` via Euler Flow-Matching ODE integration."""
+        """Generate full-color RGB images in ``[-1, 1]`` via Euler or 2nd-order Heun ODE."""
         if num_steps < 1:
             raise ValueError(f"num_steps must be >= 1, got {num_steps}.")
 
@@ -470,33 +526,37 @@ class ImageLoopDiT(nn.Module):
         null_labels = torch.full_like(labels, fill_value=self.label_embed.null_class_id)
         use_cfg = cfg_scale > 1.0
 
-        for step_idx in range(num_steps):
-            t_val = float(step_idx) / float(num_steps)
+        def _guided_v(state: torch.Tensor, t_val: float) -> torch.Tensor:
             t_tensor = torch.full((b,), fill_value=t_val, device=device, dtype=torch.float32)
-
             v_cond = self.forward(
-                x,
+                state,
                 t_tensor,
                 labels,
                 priors=priors,
                 num_loops=num_loops,
                 return_all_outputs=False,
             ).final_velocity
-
             if use_cfg:
                 v_uncond = self.forward(
-                    x,
+                    state,
                     t_tensor,
                     null_labels,
                     priors=priors,
                     num_loops=num_loops,
                     return_all_outputs=False,
                 ).final_velocity
-                v = v_uncond + cfg_scale * (v_cond - v_uncond)
-            else:
-                v = v_cond
+                return v_uncond + cfg_scale * (v_cond - v_uncond)
+            return v_cond
 
-            x = x + dt * v
+        for step_idx in range(num_steps):
+            t_val = float(step_idx) / float(num_steps)
+            v1 = _guided_v(x, t_val)
+            if sampler == "heun" and step_idx < num_steps - 1:
+                x_pred = x + dt * v1
+                v2 = _guided_v(x_pred, min(1.0, t_val + dt))
+                x = x + 0.5 * dt * (v1 + v2)
+            else:
+                x = x + dt * v1
 
         return x.clamp(-1.0, 1.0)
 
@@ -508,6 +568,7 @@ class ImageLoopDiT(nn.Module):
         num_steps: int = 20,
         num_loops: int | None = None,
         cfg_scale: float = 2.0,
+        sampler: str = "euler",
         inspect_step: int | None = None,
         noise: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, list[torch.Tensor]]:
@@ -554,7 +615,7 @@ class ImageLoopDiT(nn.Module):
                     num_loops=num_loops,
                     return_all_outputs=capture,
                 )
-                v = uncond_out.final_velocity + cfg_scale * (
+                v1 = uncond_out.final_velocity + cfg_scale * (
                     cond_out.final_velocity - uncond_out.final_velocity
                 )
                 if capture:
@@ -563,12 +624,29 @@ class ImageLoopDiT(nn.Module):
                         x1_est = (x + (1.0 - t_val) * v_k).clamp(-1.0, 1.0)
                         loop_x1_estimates.append(x1_est.detach().cpu())
             else:
-                v = cond_out.final_velocity
+                v1 = cond_out.final_velocity
                 if capture:
                     for v_k in cond_out.loop_velocities:
                         x1_est = (x + (1.0 - t_val) * v_k).clamp(-1.0, 1.0)
                         loop_x1_estimates.append(x1_est.detach().cpu())
 
-            x = x + dt * v
+            if sampler == "heun" and step_idx < num_steps - 1:
+                x_pred = x + dt * v1
+                t_next = torch.full(
+                    (b,), fill_value=min(1.0, t_val + dt), device=device, dtype=torch.float32
+                )
+                v2_c = self.forward(
+                    x_pred, t_next, labels, num_loops=num_loops, return_all_outputs=False
+                ).final_velocity
+                if use_cfg:
+                    v2_u = self.forward(
+                        x_pred, t_next, null_labels, num_loops=num_loops, return_all_outputs=False
+                    ).final_velocity
+                    v2 = v2_u + cfg_scale * (v2_c - v2_u)
+                else:
+                    v2 = v2_c
+                x = x + 0.5 * dt * (v1 + v2)
+            else:
+                x = x + dt * v1
 
         return x.clamp(-1.0, 1.0), loop_x1_estimates

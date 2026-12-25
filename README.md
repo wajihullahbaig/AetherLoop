@@ -147,7 +147,7 @@ aetherloop/
 
 - [x] ~~**4.1:** Implement `src/priors/audio_priors.py` (Mel-spectrogram, STFT phase/magnitude, optional HPSS).~~
 - [x] ~~**4.2:** Implement `src/models/audio_loop_dit.py` reusing the Phase 3 looped flow-matching engine.~~
-- [x] ~~**4.3:** Train on synthetic tonal/percussive spectrograms with periodic JPG snapshots~~ *(ESC-50 real-data loader ready via `--audio-source esc50` / `dataset.source=esc50`)*
+- [x] ~~**4.3:** Train on synthetic tonal/percussive spectrograms with periodic JPG snapshots~~ _(ESC-50 real-data loader ready via `--audio-source esc50` / `dataset.source=esc50`)_
 - [x] ~~**4.4:** Benchmark **loop depth inside each step** vs. **total denoising steps** at matched inference FLOPs.~~
 
 ### Phase 5: Cross-Modal Synthesis
@@ -160,6 +160,10 @@ aetherloop/
 - [x] ~~**_6.1:_** Single Unified Architecture (`UnifiedAetherLoop`) for all modalities on a single GPU (`src/models/unified_aetherloop.py`, `configs/phase6_unified_aetherloop.yaml`, `configs/phase6_unified_hq.yaml`), running on real CIFAR-10 + real TinyShakespeare + Audio Mel/HPSS (with `--audio-source esc50` support).~~
 - [x] ~~**_6.2:_** Generate text, audio, images, and classify from the single shared core (`scripts/train_unified.py`).~~
 - [x] ~~**6.3:** Publish benchmarks, results, and documentation figures in [`Results.MD`](./Results.MD) and [`docs/figures/`](./docs/figures/).~~
+
+### Phase 7 (Optional / Later): Audio Vocoder & Waveform Playback
+
+- [ ] **7.1:** Add an optional vocoder (e.g., Griffin-Lim baseline or lightweight HiFi-GAN) to convert generated Phase 4 / Phase 6 log-Mel spectrograms into playable `.wav` audio so generated audio can be heard and audited qualitatively.
 
 ### Phase 7 (Optional / Later): Audio Vocoder & Waveform Playback
 
