@@ -15,9 +15,9 @@ dist/
 venv/
 env/
 
-# Experiment outputs & data
-outputs/
-data/
+# Experiment outputs & datasets (repo root only; keep src/data/ tracked)
+/outputs/
+/data/
 *.pt
 *.pth
 *.ckpt
