@@ -1,0 +1,58 @@
+# Phase 4 (Deep): Audio Generation — AudioLoop-DiT + HPSS (~14M params)
+# Deeper spectrogram DiT with 3x more clips, 60 epochs, and 32-step ODE sampling.
+# Note: Optional vocoder (Griffin-Lim / HiFi-GAN) for waveform playback is planned as Phase 7.
+_base_: base.yaml
+
+experiment:
+  phase: "phase4_audio_loop_deep"
+  run_name: "audioloop_dit_deep_t4"
+
+audio:
+  sample_rate: 16000
+  duration_seconds: 1.0
+  n_fft: 512
+  hop_length: 256
+  n_mels: 64
+  n_frames: 64
+
+priors:
+  use_hpss: true
+  hpss_kernel: 11
+
+dataset:
+  source: "synthetic"      # Switch to "esc50" after running: scripts/download_data.py --dataset esc50
+  train_samples: 6000
+  val_samples: 640
+  batch_size: 64
+  num_workers: 0
+  cache_in_memory: true
+
+model:
+  in_channels: 1
+  mel_bins: 64
+  time_frames: 64
+  patch_size: 4
+  d_model: 512
+  n_heads: 8
+  ffn_mult: 4
+  core_depth: 3
+  num_loops: 4             # Effective depth: 3 * 4 = 12 AdaLN Transformer layers
+  num_classes: 8
+  class_dropout_prob: 0.1
+  dropout: 0.0
+  use_hpss_anchor: true
+  injection_mode: "add"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  gradient_checkpointing: false
+
+training:
+  epochs: 60
+  lr: 3.0e-4
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  ema_decay: 0.998
+  num_inference_steps: 32
+  cfg_scale: 2.5
+  save_samples_every_n_epochs: 10
+  num_visual_samples: 8

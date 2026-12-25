@@ -2,7 +2,7 @@
 
 **AetherLoop** investigates a single unifying architectural paradigm—**weight-tied Prelude–Core–Coda looping with classical signal-processing input injection**—applied sequentially across four modalities on a single GPU in PyTorch.
 
-> For LLM coding instructions, engineering standards, and testing/logging rules, see [`AGENTS.md`](./AGENTS.md).
+> For LLM coding instructions, engineering standards, and testing/logging rules, see [`AGENTS.md`](./AGENTS.md). For visual & technical architecture details across every modality, see [`ARCHITECTURE.md`](./ARCHITECTURE.md). For benchmarks, quality audits, and documentation figures, see [`Results.MD`](./Results.MD).
 
 ## 1. Executive Summary & Core Thesis
 
@@ -114,49 +114,53 @@ aetherloop/
 
 ### Phase 0: Core Engine, Logging/Plotting & Data Tooling
 
-- [ ] **0.1:** Initialize project (`pyproject.toml`, seeding, YAML config loader, run directory creator).
-- [ ] **0.2:** Implement `src/utils/logger.py` and `src/utils/plotter.py` — structured console/file/CSV/JSONL logging + headless `matplotlib` generator exporting JPG plots.
-- [ ] **0.3:** Implement `src/core/looped_block.py` — weight-tied `Prelude -> Core (x T) -> Coda` container supporting input injection and returning intermediate states $[h_1, \dots, h_T]$.
-- [ ] **0.4:** Implement `src/core/deep_supervision.py` — weighted loss wrapper over all intermediate loop outputs returning total loss + per-loop loss dict.
-- [ ] **0.5:** Write `tests/test_looped_block.py` and `tests/test_logger_plotter.py`.
-- [ ] **0.6:** Implement `scripts/download_data.py` to fetch Phase 1–4 open-source datasets cleanly under `data/` (enforcing ≤ 1 GB per dataset).
+- [x] ~~**0.1:** Initialize project (`pyproject.toml`, seeding, YAML config loader, run directory creator).~~
+- [x] ~~**0.2:** Implement `src/utils/logger.py` and `src/utils/plotter.py` — structured console/file/CSV/JSONL logging + headless `matplotlib` generator exporting JPG plots.~~
+- [x] ~~**0.3:** Implement `src/core/looped_block.py` — weight-tied `Prelude -> Core (x T) -> Coda` container supporting input injection and returning intermediate states $[h_1, \dots, h_T]$.~~
+- [x] ~~**0.4:** Implement `src/core/deep_supervision.py` — weighted loss wrapper over all intermediate loop outputs returning total loss + per-loop loss dict.~~
+- [x] ~~**0.5:** Write `tests/test_looped_block.py` and `tests/test_logger_plotter.py`.~~
+- [x] ~~**0.6:** Implement `scripts/download_data.py` to fetch Phase 1–4 open-source datasets cleanly under `data/` (enforcing ≤ 1 GB per dataset).~~
 
 ### Phase 1: Computer Vision — Iterative Geometric-Semantic Loop (IGSL)
 
-- [ ] **1.1:** Implement `src/priors/vision_priors.py` (Laplacian pyramid + Sobel/Hessian edge maps).
-- [ ] **1.2:** Implement `src/models/vision_igsl.py` with a differentiable warp head (`F.grid_sample`).
-- [ ] **1.3:** Build synthetic warped geometric dataset generator (exact ground-truth deformation fields).
-- [ ] **1.4:** Train & benchmark `T=1` vs. `T=4` on accuracy, VRAM, and latency with JPG plots.
-- [ ] **1.5:** Export per-loop JPG strips showing progressive grid straightening across $t=1 \dots 4$.
+- [x] ~~**1.1:** Implement `src/priors/vision_priors.py` (Laplacian pyramid + Sobel/Hessian edge maps).~~
+- [x] ~~**1.2:** Implement `src/models/vision_igsl.py` with a differentiable warp head (`F.grid_sample`).~~
+- [x] ~~**1.3:** Build synthetic warped geometric dataset generator (exact ground-truth deformation fields).~~
+- [x] ~~**1.4:** Train & benchmark `T=1` vs. `T=4` on accuracy, VRAM, and latency with JPG plots.~~
+- [x] ~~**1.5:** Export per-loop JPG strips showing progressive grid straightening across $t=1 \dots 4$.~~
 
 ### Phase 2: OCR — Dual-Space Looped OCR
 
-- [ ] **2.1:** Add skewed/noisy document-crop loader (IIIT5K/EMNIST + synthetic warps).
-- [ ] **2.2:** Implement `src/models/ocr_dual_loop.py` (pixel-space IGSL + token-space bidirectional masked diffusion).
-- [ ] **2.3:** Benchmark CER/WER against a standard autoregressive baseline with JPG curves.
-- [ ] **2.4:** Export JPG visualizations of loop-by-loop unmasking + warp alignment.
+- [x] ~~**2.1:** Add skewed/noisy document-crop loader (EMNIST + synthetic warps; IIIT5K downloader registered).~~
+- [x] ~~**2.2:** Implement `src/models/ocr_dual_loop.py` (pixel-space IGSL + token-space bidirectional masked diffusion).~~
+- [x] ~~**2.3:** Benchmark CER/WER against a standard autoregressive baseline with JPG curves.~~
+- [x] ~~**2.4:** Export JPG visualizations of loop-by-loop unmasking + warp alignment.~~
 
 ### Phase 3: Color Image Generation — Looped Flow-Matching (`ImageLoop-DiT`)
 
-- [ ] **3.1:** Build RGB data pipeline (`CIFAR-10` / `Oxford-102 Flowers`) with optional classical edge/frequency anchors.
-- [ ] **3.2:** Implement `src/models/image_loop_dit.py` with Deep Supervision across loop depths.
-- [ ] **3.3:** Train & periodically export color RGB sample grids and per-loop progression strips (`plots/samples/epoch_XXX.jpg`).
-- [ ] **3.4:** Benchmark **loop depth inside each step** vs. **total denoising steps** at matched inference FLOPs.
+- [x] ~~**3.1:** Build RGB data pipeline (`CIFAR-10` / `Oxford-102 Flowers`) with optional classical edge/frequency anchors.~~
+- [x] ~~**3.2:** Implement `src/models/image_loop_dit.py` with Deep Supervision across loop depths.~~
+- [x] ~~**3.3:** Train & periodically export color RGB sample grids and per-loop progression strips (`plots/samples/epoch_XXX.jpg`).~~
+- [x] ~~**3.4:** Benchmark **loop depth inside each step** vs. **total denoising steps** at matched inference FLOPs.~~
 
 ### Phase 4: Audio Generation — Looped Flow-Matching (`AudioLoop-DiT`)
 
-- [ ] **4.1:** Implement `src/priors/audio_priors.py` (Mel-spectrogram, STFT phase/magnitude, optional HPSS).
-- [ ] **4.2:** Implement `src/models/audio_loop_dit.py` reusing the Phase 3 looped flow-matching engine.
-- [ ] **4.3:** Train on `ESC-50` or `SpeechCommands` subset with periodic spectrogram JPG snapshots.
-- [ ] **4.4:** Benchmark **loop depth inside each step** vs. **total denoising steps** at matched inference FLOPs.
+- [x] ~~**4.1:** Implement `src/priors/audio_priors.py` (Mel-spectrogram, STFT phase/magnitude, optional HPSS).~~
+- [x] ~~**4.2:** Implement `src/models/audio_loop_dit.py` reusing the Phase 3 looped flow-matching engine.~~
+- [x] ~~**4.3:** Train on synthetic tonal/percussive spectrograms with periodic JPG snapshots~~ *(ESC-50 real-data loader ready via `--audio-source esc50` / `dataset.source=esc50`)*
+- [x] ~~**4.4:** Benchmark **loop depth inside each step** vs. **total denoising steps** at matched inference FLOPs.~~
 
 ### Phase 5: Cross-Modal Synthesis
 
-- [x] **5.1:** Compare weight-sharing statistics, optimal loop counts $T^*$, and halting entropy across all four modalities via side-by-side JPG summary plots.
-- [x] **5.2:** Optional Capstone Demo: _Visual-Scene-to-Audio_ pipeline (Phase 3 $\to$ Sobel edge bridge $\to$ Phase 4) via `scripts/demo_scene_to_audio.py`.
+- [x] ~~**5.1:** Compare weight-sharing statistics, optimal loop counts $T^*$, and halting entropy across all four modalities via side-by-side JPG summary plots.~~
+- [x] ~~**5.2:** Optional Capstone Demo: _Visual-Scene-to-Audio_ pipeline (Phase 3 $\to$ Sobel edge bridge $\to$ Phase 4) via `scripts/demo_scene_to_audio.py`.~~
 
 ### Phase 6: Real Data Multi-Modality Test
 
-- [x] **_6.1:_** Single Unified Architecture (`UnifiedAetherLoop`) for all modalities on a single GPU (`src/models/unified_aetherloop.py`, `configs/phase6_unified_aetherloop.yaml`), running on real CIFAR-10 + real TinyShakespeare + Audio Mel/HPSS (with `--audio-source esc50` support).
-- [x] **_6.2:_** Generate text, audio, images, and classify from the single shared core (`scripts/train_unified.py`).
-- [x] **6.3:** Publish benchmarks, results, and documentation figures in [`Results.MD`](./Results.MD) and [`docs/figures/`](./docs/figures/).
+- [x] ~~**_6.1:_** Single Unified Architecture (`UnifiedAetherLoop`) for all modalities on a single GPU (`src/models/unified_aetherloop.py`, `configs/phase6_unified_aetherloop.yaml`, `configs/phase6_unified_hq.yaml`), running on real CIFAR-10 + real TinyShakespeare + Audio Mel/HPSS (with `--audio-source esc50` support).~~
+- [x] ~~**_6.2:_** Generate text, audio, images, and classify from the single shared core (`scripts/train_unified.py`).~~
+- [x] ~~**6.3:** Publish benchmarks, results, and documentation figures in [`Results.MD`](./Results.MD) and [`docs/figures/`](./docs/figures/).~~
+
+### Phase 7 (Optional / Later): Audio Vocoder & Waveform Playback
+
+- [ ] **7.1:** Add an optional vocoder (e.g., Griffin-Lim baseline or lightweight HiFi-GAN) to convert generated Phase 4 / Phase 6 log-Mel spectrograms into playable `.wav` audio so generated audio can be heard and audited qualitatively.

@@ -1,0 +1,145 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Phase 1 (Deep): Vision IGSL — Benchmark T=1 vs T=4",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/train.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--config",
+        "configs/phase1_vision_igsl_deep.yaml",
+        "--benchmark-loops",
+        "1,4"
+      ]
+    },
+    {
+      "name": "Phase 1 (Deep): Vision IGSL — Real CIFAR-10 (T=4)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/train.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--config",
+        "configs/phase1_vision_igsl_deep.yaml",
+        "--override",
+        "dataset.source=cifar10",
+        "--override",
+        "dataset.image_size=32",
+        "--override",
+        "dataset.train_samples=20000",
+        "--override",
+        "experiment.run_name=igsl_deep_cifar10_t4"
+      ]
+    },
+    {
+      "name": "Phase 2 (Deep): Dual-Space OCR vs AR Baseline",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/train_ocr.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--config",
+        "configs/phase2_ocr_dual_deep.yaml",
+        "--benchmark"
+      ]
+    },
+    {
+      "name": "Phase 3 (Deep): ImageLoop-DiT CIFAR-10 (~14M, 80 ep)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/train_image_gen.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--config",
+        "configs/phase3_image_loop_dit_deep.yaml",
+        "--benchmark-flops"
+      ]
+    },
+    {
+      "name": "Phase 4 (Deep): AudioLoop-DiT + HPSS (~14M, 60 ep)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/train_audio.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--config",
+        "configs/phase4_audio_loop_deep.yaml",
+        "--benchmark-flops"
+      ]
+    },
+    {
+      "name": "Phase 5.1: Cross-Modal Synthesis Dashboard",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/visualize_loops.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": []
+    },
+    {
+      "name": "Phase 5.2: Capstone Visual-Scene-to-Audio Demo (Deep 32 steps)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/demo_scene_to_audio.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--num-steps",
+        "32",
+        "--scenes",
+        "0,1,2,3,4,5,6,7"
+      ]
+    },
+    {
+      "name": "Phase 6 (HQ): Unified AetherLoop (~15.3M, FP16)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/train_unified.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--config",
+        "configs/phase6_unified_hq.yaml"
+      ]
+    },
+    {
+      "name": "Phase 6 (HQ, Real ESC-50): Unified AetherLoop",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/train_unified.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--config",
+        "configs/phase6_unified_hq.yaml",
+        "--audio-source",
+        "esc50"
+      ]
+    },
+    {
+      "name": "Utils: Regenerate Documentation Figures (docs/figures)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/generate_doc_figures.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": []
+    },
+    {
+      "name": "Tests: Run Full pytest Suite",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": []
+    }
+  ]
+}

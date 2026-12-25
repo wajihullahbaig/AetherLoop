@@ -1,0 +1,50 @@
+# Phase 1 (Deep): Computer Vision — Iterative Geometric-Semantic Loop (IGSL)
+# Deeper hidden channels, more warped samples, and longer training for high-accuracy dewarping.
+_base_: base.yaml
+
+experiment:
+  phase: "phase1_vision_igsl_deep"
+  run_name: "igsl_deep_t4"
+
+priors:
+  num_pyramid_levels: 3
+  use_sobel: true
+  use_hessian: true
+  include_hessian_components: false
+  pyramid_on_luminance: true
+
+model:
+  in_channels: 3
+  hidden_channels: 128
+  num_loops: 4
+  injection_mode: "concat"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  max_displacement: 0.5
+  core_dilation: 4
+  num_groups: 8
+  use_iterative_rewarp: true
+  gradient_checkpointing: false
+
+dataset:
+  source: "synthetic"      # Switch to "cifar10" or "fashion_mnist" for real-image warping
+  image_size: 64
+  warp_type: "both"
+  max_displacement: 0.25
+  border_ratio: 0.125
+  noise_std: 0.015
+  train_samples: 8000
+  val_samples: 800
+  batch_size: 32
+  num_workers: 0
+  cache_in_memory: true
+
+training:
+  epochs: 40
+  lr: 1.5e-3
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  flow_loss_weight: 2.0
+  image_loss_weight: 1.0
+  save_samples_every_n_epochs: 5
+  num_visual_samples: 6

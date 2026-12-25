@@ -22,8 +22,9 @@ env/
 *.pth
 *.ckpt
 
-# IDE / OS
-.vscode/
+# IDE / OS (keep shared launch.json tracked)
+.vscode/*
+!.vscode/launch.json
 .idea/
 .DS_Store
 Thumbs.db

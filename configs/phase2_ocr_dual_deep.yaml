@@ -1,0 +1,58 @@
+# Phase 2 (Deep): OCR — Dual-Space Looped OCR (Pixel IGSL + Masked-Diffusion Decoder)
+# Larger vision & text width, deeper loop schedule, and 4x more document crops to drive down CER/WER.
+_base_: base.yaml
+
+experiment:
+  phase: "phase2_ocr_dual_deep"
+  run_name: "ocr_dual_deep_t4"
+
+priors:
+  num_pyramid_levels: 3
+  use_sobel: true
+  use_hessian: true
+  include_hessian_components: false
+  pyramid_on_luminance: true
+
+dataset:
+  source: "synthetic"      # Switch to "emnist" after downloading emnist
+  image_height: 32
+  image_width: 128
+  max_text_len: 16
+  warp_type: "both"
+  max_displacement: 0.18
+  noise_std: 0.03
+  blur_prob: 0.25
+  train_samples: 12000
+  val_samples: 1000
+  batch_size: 32
+  num_workers: 0
+  cache_in_memory: true
+
+model:
+  in_channels: 3
+  vision_hidden_channels: 64
+  vision_num_loops: 4
+  vision_core_dilation: 2
+  vision_num_groups: 8
+  vision_max_displacement: 0.4
+  d_model: 320
+  n_heads: 8
+  ffn_mult: 4
+  text_num_loops: 4
+  dropout: 0.1
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+
+training:
+  epochs: 45
+  lr: 1.0e-3
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  flow_loss_weight: 1.5
+  image_loss_weight: 0.5
+  text_loss_weight: 1.0
+  min_mask_ratio: 0.15
+  max_mask_ratio: 1.0
+  unmask_steps: 6
+  save_samples_every_n_epochs: 5
+  num_visual_samples: 6
