@@ -1,0 +1,67 @@
+# Phase 3D: IterativeUNet-FM + Stage-Wise REPA/HASTE (Frozen DINOv2 Teacher)
+# Exact apple-to-apple test vs. Phase 3C IterativeUNet-FM (3.44M, 20 ep, 7,820 updates).
+# Only difference: aligns bottleneck loop k=2 to frozen DINOv2 patch tokens (zero inference overhead).
+_base_: base.yaml
+
+experiment:
+  phase: "phase3_repa_iterative_unet"
+  run_name: "iter_unet_repa_cifar10_fp16"
+
+compute:
+  device: "auto"
+  precision: "float16"
+  compile: false
+
+logging:
+  log_every_n_steps: 100
+  plot_every_n_steps: 400
+  plot_dpi: 150
+  ema_alpha: 0.15
+
+deep_supervision:
+  schedule: "exponential"
+  decay: 0.50
+  normalize: true
+
+repa:
+  enabled: true
+  teacher_model: "vit_small_patch14_dinov2.lvd142m"
+  teacher_img_size: 112      # 112/14 = exact 8x8 patch grid matching bottleneck hb (~10x faster!)
+  loop_idx: 2
+  coeff: 0.50
+  decay_after_frac: 0.65     # HASTE-style stage-wise decay -> 0 in final 35% of training
+
+dataset:
+  source: "cifar10"
+  image_size: 32
+  horizontal_flip: true
+  train_samples: 50000
+  val_samples: 1024
+  batch_size: 128
+  num_workers: 0
+
+model:
+  arch: "iterative_unet"
+  in_channels: 3
+  image_size: 32
+  base_channels: 48
+  cond_dim: 256
+  num_heads: 4
+  num_loops: 3
+  num_classes: 10
+  class_dropout_prob: 0.1
+  dropout: 0.1
+  use_time_gated_priors: true
+
+training:
+  epochs: 20
+  lr: 2.5e-4
+  warmup_steps: 400
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  ema_decay: 0.998
+  sampler: "heun"
+  num_inference_steps: 32
+  cfg_scale: 1.5
+  save_samples_every_n_epochs: 5
+  num_visual_samples: 10

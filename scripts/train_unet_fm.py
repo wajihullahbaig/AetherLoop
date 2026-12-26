@@ -42,7 +42,12 @@ from src.data import (  # noqa: E402
     denormalize_rgb,
 )
 from src.models import IterativeUNetFM, LoopedUNetFM, compute_flow_matching_targets  # noqa: E402
-from src.priors import SobelFilter  # noqa: E402
+from src.priors import (  # noqa: E402
+    FrozenDINOv2Teacher,
+    REPAProjectionLoss,
+    SobelFilter,
+    compute_dinov2_fid,
+)
 from src.utils import (  # noqa: E402
     ExperimentLogger,
     MetricsPlotter,
@@ -192,6 +197,25 @@ def train_looped_unet_fm(config: dict[str, Any]) -> dict[str, Any]:
     ema_model = copy.deepcopy(model).eval()
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
+    # Optional REPA / HASTE frozen DINOv2 semantic teacher (zero inference overhead!)
+    repa_cfg = config.get("repa", {})
+    use_repa = bool(repa_cfg.get("enabled", False)) and (arch == "iterative_unet")
+    repa_teacher: FrozenDINOv2Teacher | None = None
+    repa_loss_fn: REPAProjectionLoss | None = None
+    repa_base_coeff = float(repa_cfg.get("coeff", 0.5))
+    repa_decay_after = float(repa_cfg.get("decay_after_frac", 0.65))
+    repa_loop_idx = int(repa_cfg.get("loop_idx", 2))
+    if use_repa:
+        repa_teacher = FrozenDINOv2Teacher(
+            model_name=str(repa_cfg.get("teacher_model", "vit_small_patch14_dinov2.lvd142m")),
+            img_size=int(repa_cfg.get("teacher_img_size", 224)),
+        ).to(device)
+        student_ch = int(config["model"].get("base_channels", 48)) * 4
+        repa_loss_fn = REPAProjectionLoss(
+            student_channels=student_ch,
+            teacher_dim=repa_teacher.embed_dim,
+        ).to(device)
+
     ds_loss_cfg = config["deep_supervision"]
     num_cfg = config["numerics"]
     criterion = DeepSupervisionLoss(
@@ -213,7 +237,8 @@ def train_looped_unet_fm(config: dict[str, Any]) -> dict[str, Any]:
     base_lr = float(tr_cfg["lr"])
     min_lr = float(tr_cfg.get("min_lr", 1e-5))
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=base_lr, weight_decay=float(tr_cfg["weight_decay"]))
+    opt_params = list(model.parameters()) + (list(repa_loss_fn.parameters()) if repa_loss_fn is not None else [])
+    optimizer = torch.optim.AdamW(opt_params, lr=base_lr, weight_decay=float(tr_cfg["weight_decay"]))
     total_steps = max(1, epochs * len(train_loader))
 
     def _lr_lambda(step: int) -> float:
@@ -245,9 +270,9 @@ def train_looped_unet_fm(config: dict[str, Any]) -> dict[str, Any]:
 
     with ExperimentLogger(run_paths, console=True) as logger:
         logger.info(
-            f"Starting LoopedUNet-FM | T={model.default_num_loops} | params={num_params:,} | "
-            f"priors={model.use_time_gated_priors} | device={device} | precision={precision} | "
-            f"run_dir={run_paths.root}"
+            f"Starting {arch} | T={model.default_num_loops} | params={num_params:,} | "
+            f"priors={model.use_time_gated_priors} | repa={use_repa} | device={device} | "
+            f"precision={precision} | run_dir={run_paths.root}"
         )
 
         for epoch in range(1, epochs + 1):
@@ -260,10 +285,39 @@ def train_looped_unet_fm(config: dict[str, Any]) -> dict[str, Any]:
                 x_t, t, v_tgt = compute_flow_matching_targets(x_clean)
 
                 optimizer.zero_grad(set_to_none=True)
+                repa_val = 0.0
+                active_repa_coeff = 0.0
+                if use_repa and repa_teacher is not None and repa_loss_fn is not None:
+                    frac = float(global_step) / float(total_steps)
+                    if frac <= repa_decay_after:
+                        active_repa_coeff = repa_base_coeff
+                    else:
+                        rem = max(1e-6, 1.0 - repa_decay_after)
+                        active_repa_coeff = repa_base_coeff * max(0.0, 1.0 - (frac - repa_decay_after) / rem)
+
                 with amp_autocast(device, precision):
-                    out = model(x_t, t, labels, return_all_outputs=True)
-                    ds_res = criterion(out.loop_velocities, v_tgt)
-                    loss = ds_res.total_loss
+                    if active_repa_coeff > 0.0 and repa_teacher is not None and repa_loss_fn is not None:
+                        out = model(
+                            x_t,
+                            t,
+                            labels,
+                            return_all_outputs=True,
+                            return_repa_feat=True,
+                            repa_loop_idx=repa_loop_idx,
+                        )
+                        ds_res = criterion(out.loop_velocities, v_tgt)
+                        assert out.repa_features is not None
+                        with torch.no_grad():
+                            t_grid = repa_teacher.extract_patch_grid(
+                                x_clean, target_grid=tuple(out.repa_features.shape[2:])
+                            )
+                        repa_l = repa_loss_fn(out.repa_features, t_grid)
+                        loss = ds_res.total_loss + active_repa_coeff * repa_l
+                        repa_val = float(repa_l.detach().item())
+                    else:
+                        out = model(x_t, t, labels, return_all_outputs=True)
+                        ds_res = criterion(out.loop_velocities, v_tgt)
+                        loss = ds_res.total_loss
 
                 if not guard.check_loss(loss, context=f"step_{global_step}_unet_loss"):
                     continue
@@ -300,6 +354,9 @@ def train_looped_unet_fm(config: dict[str, Any]) -> dict[str, Any]:
                         "samples_per_sec": float(x_clean.shape[0]) / step_dt,
                     }
                     metrics.update(ds_res.per_loop_losses)
+                    if use_repa:
+                        metrics["repa_loss"] = repa_val
+                        metrics["repa_coeff"] = active_repa_coeff
                     logger.log_metrics(step=global_step, epoch=epoch, split="train", metrics=metrics, eta_seconds=eta)
 
                 if global_step % plot_every == 0:
@@ -347,6 +404,11 @@ def train_looped_unet_fm(config: dict[str, Any]) -> dict[str, Any]:
                 val_metrics["sharpness_ratio"] = sharp_ratio
                 val_metrics["color_mean_l1"] = c_stats["color_mean_l1"]
                 val_metrics["color_std_l1"] = c_stats["color_std_l1"]
+                if repa_teacher is not None:
+                    real_m11_sub = real_ref_01[: min(64, real_ref_01.shape[0])] * 2.0 - 1.0
+                    val_metrics["dinov2_fid"] = compute_dinov2_fid(
+                        repa_teacher, real_m11_sub, gen_m11.float().cpu(), batch_size=32
+                    )
 
                 _save_real_vs_gen_panel(
                     real_01=real_panel_01,

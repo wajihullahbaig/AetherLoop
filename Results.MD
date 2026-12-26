@@ -131,6 +131,29 @@ Wraps the **entire** multi-scale U-Net inside the weight-tied loop (**zero bypas
 
 ![Phase 3D IterativeUNet-FM Per-Loop Loss Curves](./docs/figures/phase3_iterative_unet_per_loop.jpg)
 
+#### 3E. True Semantic `DINOv2-FID` Leaderboard & Honest `REPA` Ablation
+
+Replacing the blind 4×4 RGB proxy FID with true Fréchet Distance on frozen **`vit_small_patch14_dinov2.lvd142m`** global CLS embeddings (`scripts/eval_dinov2_fid.py`, 200 val samples, 32-step Heun ODE, `cfg=1.5`):
+
+| Model | Params | Real `DINOv2-FID` ↓ | Change vs. Base | Sharpness (`~1.0`) |
+| :--- | :---: | :---: | :---: | :---: |
+| P3 `ImageLoop-DiT` Base (`patch_size=4`) | `2,625,329` | `1.0387` | — | `1.0360` |
+| P3 `ImageLoop-DiT` Deep (`patch_size=4`) | `5,895,604` | `0.8097` | `-22.0%` | `0.9942` |
+| P3B `LoopedUNet-FM` (bottleneck loop) | `5,944,781` | `0.7785` | `-25.1%` | `0.9979` |
+| **P3C `IterativeUNet-FM` (full-network loop)** | **`3,443,701`** | **`0.7316`** | **`-29.6%` (BEST)** | **`0.9588`** |
+
+**Honest Ablation — Does `DINOv2-112` REPA Help `3.44M` 32×32 CIFAR-10? (Stopped Early @ Ep 5)**
+
+| Epoch | P3C No REPA (`val_loss`) | P3D + `DINOv2-112` REPA (`val_loss`) | Diff | Sharpness (No REPA / REPA) |
+| :---: | :---: | :---: | :---: | :---: |
+| 1 | `0.6375` | `0.6275` | `-0.0100` | `1.792` / `1.786` |
+| 2 | `0.3511` | `0.3549` | `+0.0038` | — |
+| 3 | `0.2390` | `0.2392` | `+0.0002` | — |
+| 4 | `0.2161` | `0.2160` | `-0.0001` | — |
+| **5** | **`0.2033`** | **`0.2035`** | **`+0.0002` (tie)** | `0.9207` / `0.9202` |
+
+* **Conclusion:** **No** — on tiny 32×32 CIFAR-10 with a `3.44M` student, `REPA` matched the baseline to 3 decimal places while costing ~2.5× more wall-clock time (`dinov2_fid=1.3920` @ ep 5, `repa_loss` fell `0.998 → 0.44`). `REPA` is designed for **higher-resolution images (e.g. Flowers-102 64/128+, ImageNet 256+)** and larger backbones. **Our previous `IterativeUNet-FM` (`3.44M`) remains strictly the best CIFAR-10 result.**
+
 ---
 
 ### Phase 4: Audio Spectrogram Generation (`AudioLoopDiT` + HPSS)
@@ -149,6 +172,25 @@ Reuses the Phase 3 `ImageLoopDiT` engine ($T=4$, `2,616,849` params) on $64\time
 | **`S=10, T=4`** | **0.25** | **0.0021** | **1,465.6 ms** |
 
 * **Key Takeaway:** On structured time-frequency spectrograms with HPSS anchoring, allocating compute to **internal loop depth** (`S=10, T=4`) beat pure ODE step depth (`S=40, T=1`) by **40.5% on proxy FAD** (`0.25` vs `0.42`), **64.4% on Mel L1** (`0.0021` vs `0.0059`), and ran **19.1% faster**.
+
+#### 4B. Real-World Dataset: `ESC-50` (`configs/phase4_esc50_real_audio.yaml`, 2,000 Clips, 50 Classes, FP16)
+
+Trained `AudioLoop-DiT` (`2,666,002` params, `T=4`, `HPSSPrior`, `SmoothUnpatchifyCoda`) on **real open-source `ESC-50`** (`843.1 MB`), exporting playable 16 kHz `.wav` clips via the new **Phase 7 Griffin-Lim vocoder** (`src/utils/vocoder.py`).
+
+* **Best Validation:** **`val_loss=0.1409`** (epoch 24) · Final `val_loss=0.1761`, `spectral_convergence=0.2101`, `mel_l1=0.1066`, `peak_vram=4,172.1 MB`, wall-clock **`6m 04s`**.
+* **Per-Loop Refinement (Final Val):** `t1=0.1873 -> t2=0.1758 -> t3=0.1733 -> t4=0.1726` (**`+7.85%`**, monotonic through `t=4`!).
+
+**Real ESC-50 Matched-FLOPs Benchmark ($S \times T = 40$ core passes):**
+
+| Configuration | Proxy FAD $\downarrow$ | Mean Mel L1 $\downarrow$ | Latency / Batch |
+| :--- | :---: | :---: | :---: |
+| `S=40, T=1` | `0.59` | `0.0151` | `1,170.4 ms` |
+| **`S=20, T=2`** | **`0.50`** | **`0.0004`** | **`730.7 ms` (-37.6%)** |
+| `S=10, T=4` | `0.56` | `0.0092` | **`604.6 ms` (-48.3%)** |
+
+![Phase 4 Real ESC-50 Spectrogram Samples](./docs/figures/phase4_esc50_samples.jpg)
+
+![Phase 4 Real ESC-50 Matched-FLOPs Benchmark](./docs/figures/phase4_esc50_flops_benchmark.jpg)
 
 ---
 
@@ -263,8 +305,8 @@ This section tracks full **real-world open-source dataset** runs (each strictly 
 | **Phase 2: Dual-Space OCR** | EMNIST Balanced | ~560 MB | Pending download & run | *TBD (CER / WER / EPE)* | `python scripts/download_data.py --dataset emnist` |
 | **Phase 2: Dual-Space OCR** | IIIT5K-Words | ~100 MB | Pending download & run | *TBD (CER / WER)* | `python scripts/download_data.py --dataset iiit5k` |
 | **Phase 3: ImageLoop-DiT** | CIFAR-10 (32×32 RGB, 50K) | ~170 MB | **Deep Run Done (5.9M, 40 ep)** | Best Val Loss **`0.1917`**, Seam **`1.18`**, `S=20,T=2` FID `0.14` (15.3% faster) | `python scripts/train_image_gen.py --config configs/phase3_image_loop_dit_deep.yaml --benchmark-flops` |
-| **Phase 3: ImageLoop-DiT** | Oxford-102 Flowers | ~340 MB | Pending download & run | *TBD (Proxy FID / Color L1 / SSIM)* | `python scripts/download_data.py --dataset flowers102` |
-| **Phase 4: AudioLoop-DiT** | ESC-50 (2,000 × 5s WAV) | ~600 MB | Pending download & run | *TBD (Spectral Conv / Mel L1 / Proxy FAD)* | `python scripts/download_data.py --dataset esc50` |
+| **Phase 3: ImageLoop-DiT** | Oxford-102 Flowers (RGB) | ~660 MB | **Downloaded / Ready** | *TBD (ideal for DINOv2/REPA at 64–128 px)* | `python scripts/train_image_gen.py --config configs/phase3_image_loop_dit.yaml` |
+| **Phase 4: AudioLoop-DiT** | **ESC-50 (2,000 × 5s WAV, 50 cls)** | **~843 MB** | **Completed (FP16 + WAV)** | Best Val Loss **`0.1409`**, Loop **`+7.85%`**, `S=20,T=2` FAD `0.50` (**-37.6% faster**), 4 `.wav` exported | `python scripts/train_audio.py --config configs/phase4_esc50_real_audio.yaml --benchmark-flops` |
 | **Phase 6: Unified (Image)** | CIFAR-10 (real, 50K) | ~170 MB | **HQ Run Done (15.3M)** | Cls Acc **`53.32%`**, Gen Loss `0.2284`, Seam `1.22` (8 ep / 640 steps/task) | `python scripts/train_unified.py --config configs/phase6_unified_hq.yaml` |
 | **Phase 6: Unified (Text)** | TinyShakespeare (real, full) | ~1.1 MB | **HQ Run Done (15.3M)** | Val Loss **`1.6545`**, BPC **`2.3870`** (8 ep / 640 steps/task) | `python scripts/download_data.py --dataset tiny_shakespeare` |
 | **Phase 6: Unified (Audio)** | ESC-50 (real) | ~600 MB | Pending download & run | *TBD (full unified real-data run)* | `python scripts/train_unified.py --config configs/phase6_unified_aetherloop.yaml --audio-source esc50` |

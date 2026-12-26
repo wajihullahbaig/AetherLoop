@@ -19,6 +19,7 @@ from src.utils.numerics import (
 from src.utils.plotter import MetricsPlotter, compute_ema
 from src.utils.run_dir import RunPaths, create_run_dir
 from src.utils.seed import amp_autocast, resolve_amp_dtype, resolve_device, set_global_seed
+from src.utils.vocoder import mel_m11_to_waveform, save_waveform_wav
 from src.utils.visualizer import (
     save_benchmark_comparison_plot,
     save_flops_matched_benchmark_plot,
@@ -49,6 +50,7 @@ __all__ = [
     "get_peak_vram_mb",
     "load_config",
     "load_yaml",
+    "mel_m11_to_waveform",
     "read_metrics_jsonl",
     "resolve_amp_dtype",
     "resolve_device",
@@ -60,5 +62,6 @@ __all__ = [
     "save_rgb_generation_panel",
     "save_spectrogram_generation_panel",
     "save_warp_progression_strip",
+    "save_waveform_wav",
     "set_global_seed",
 ]

@@ -79,7 +79,7 @@ class _SharedUNetStep(nn.Module):
         nn.init.normal_(self.out_conv.weight, mean=0.0, std=0.02)
         nn.init.zeros_(self.out_conv.bias)
 
-    def forward(self, inp: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
+    def forward(self, inp: torch.Tensor, cond: torch.Tensor, return_bottleneck: bool = False):
         h1 = self.enc1_b(self.enc1_a(self.stem(inp), cond), cond)
         h2 = self.enc2_b(self.enc2_attn(self.enc2_a(self.down1(h1), cond)), cond)
         hb = self.bot_b(self.bot_attn(self.bot_a(self.down2(h2), cond)), cond)
@@ -89,7 +89,10 @@ class _SharedUNetStep(nn.Module):
 
         u1 = F.interpolate(d2, size=h1.shape[2:], mode="nearest")
         d1 = self.dec1_b(self.dec1_a(torch.cat([u1, h1], dim=1), cond), cond)
-        return self.out_conv(F.silu(self.out_norm(d1)))
+        vel = self.out_conv(F.silu(self.out_norm(d1)))
+        if return_bottleneck:
+            return vel, hb
+        return vel
 
 
 @dataclass
@@ -98,6 +101,7 @@ class IterativeUNetFMOutput:
 
     final_velocity: torch.Tensor
     loop_velocities: list[torch.Tensor]
+    repa_features: torch.Tensor | None = None
 
 
 class IterativeUNetFM(nn.Module):
@@ -188,6 +192,8 @@ class IterativeUNetFM(nn.Module):
         *,
         num_loops: int | None = None,
         return_all_outputs: bool = True,
+        return_repa_feat: bool = False,
+        repa_loop_idx: int = 2,
         force_drop_mask: torch.Tensor | None = None,
     ) -> IterativeUNetFMOutput:
         steps = self.default_num_loops if num_loops is None else int(num_loops)
@@ -199,6 +205,8 @@ class IterativeUNetFM(nn.Module):
         x_est = x_t
         v_curr = torch.zeros_like(x_t)
         loop_vels: list[torch.Tensor] = []
+        repa_feat: torch.Tensor | None = None
+        target_repa_k = min(max(1, int(repa_loop_idx)), steps)
 
         for k in range(1, steps + 1):
             idx = min(k, self.loop_step_embed.num_embeddings - 1)
@@ -210,7 +218,11 @@ class IterativeUNetFM(nn.Module):
             else:
                 step_inp = torch.cat([x_t, x_est], dim=1)
 
-            delta_v = self.unet_core(step_inp, c_k)
+            capture_feat = return_repa_feat and (k == target_repa_k)
+            if capture_feat:
+                delta_v, repa_feat = self.unet_core(step_inp, c_k, return_bottleneck=True)
+            else:
+                delta_v = self.unet_core(step_inp, c_k)
             if k == 1:
                 v_curr = delta_v
             else:
@@ -222,7 +234,11 @@ class IterativeUNetFM(nn.Module):
             if return_all_outputs or k == steps:
                 loop_vels.append(v_curr)
 
-        return IterativeUNetFMOutput(final_velocity=loop_vels[-1], loop_velocities=loop_vels)
+        return IterativeUNetFMOutput(
+            final_velocity=loop_vels[-1],
+            loop_velocities=loop_vels,
+            repa_features=repa_feat,
+        )
 
     @torch.no_grad()
     def sample(

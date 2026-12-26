@@ -1,0 +1,64 @@
+# Phase 4 (Real World Data): AudioLoop-DiT + HPSS on Open-Source ESC-50 (2,000 clips, 50 classes)
+# Uses SmoothUnpatchifyCoda, native Turing FP16, and Phase 7 Griffin-Lim WAV export for listening!
+_base_: base.yaml
+
+experiment:
+  phase: "phase4_audio_esc50"
+  run_name: "audioloop_dit_esc50_t4"
+
+compute:
+  device: "auto"
+  precision: "float16"
+  compile: false
+
+audio:
+  sample_rate: 16000
+  duration_seconds: 5.0
+  n_fft: 512
+  hop_length: 256
+  n_mels: 64
+  n_frames: 64
+
+priors:
+  use_hpss: true
+  hpss_kernel: 11
+
+dataset:
+  source: "esc50"
+  train_samples: 1600
+  val_samples: 400
+  batch_size: 64
+  num_workers: 0
+
+model:
+  in_channels: 1
+  mel_bins: 64
+  time_frames: 64
+  patch_size: 4
+  d_model: 256
+  n_heads: 4
+  ffn_mult: 4
+  core_depth: 2
+  num_loops: 4
+  num_classes: 50
+  class_dropout_prob: 0.1
+  dropout: 0.0
+  use_hpss_anchor: true
+  use_spatial_refine: true
+  refine_channels: 64
+  injection_mode: "add"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  gradient_checkpointing: false
+
+training:
+  epochs: 25
+  lr: 5.0e-4
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  ema_decay: 0.995
+  num_inference_steps: 24
+  cfg_scale: 2.0
+  save_samples_every_n_epochs: 5
+  num_visual_samples: 8
+  export_wav: true

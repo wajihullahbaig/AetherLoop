@@ -147,7 +147,7 @@ aetherloop/
 
 - [x] ~~**4.1:** Implement `src/priors/audio_priors.py` (Mel-spectrogram, STFT phase/magnitude, optional HPSS).~~
 - [x] ~~**4.2:** Implement `src/models/audio_loop_dit.py` reusing the Phase 3 looped flow-matching engine.~~
-- [x] ~~**4.3:** Train on synthetic tonal/percussive spectrograms with periodic JPG snapshots~~ _(ESC-50 real-data loader ready via `--audio-source esc50` / `dataset.source=esc50`)_
+- [x] ~~**4.3:** Train on synthetic tonal/percussive spectrograms **and real `ESC-50`** (2,000 clips, 50 classes) with periodic JPG snapshots and playable `.wav` exports.~~
 - [x] ~~**4.4:** Benchmark **loop depth inside each step** vs. **total denoising steps** at matched inference FLOPs.~~
 
 ### Phase 5: Cross-Modal Synthesis
@@ -163,8 +163,4 @@ aetherloop/
 
 ### Phase 7 (Optional / Later): Audio Vocoder & Waveform Playback
 
-- [ ] **7.1:** Add an optional vocoder (e.g., Griffin-Lim baseline or lightweight HiFi-GAN) to convert generated Phase 4 / Phase 6 log-Mel spectrograms into playable `.wav` audio so generated audio can be heard and audited qualitatively.
-
-### Phase 7 (Optional / Later): Audio Vocoder & Waveform Playback
-
-- [ ] **7.1:** Add an optional vocoder (e.g., Griffin-Lim baseline or lightweight HiFi-GAN) to convert generated Phase 4 / Phase 6 log-Mel spectrograms into playable `.wav` audio so generated audio can be heard and audited qualitatively.
+- [x] ~~**7.1:** Add lightweight Griffin-Lim vocoder (`src/utils/vocoder.py`) converting generated Phase 4 / Phase 6 log-Mel spectrograms into playable 16 kHz `.wav` audio.~~ *(Optional neural HiFi-GAN vocoder for higher acoustic fidelity remains future work.)*

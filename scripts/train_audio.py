@@ -41,9 +41,11 @@ from src.utils import (  # noqa: E402
     create_run_dir,
     get_peak_vram_mb,
     load_config,
+    mel_m11_to_waveform,
     resolve_device,
     save_flops_matched_benchmark_plot,
     save_spectrogram_generation_panel,
+    save_waveform_wav,
     set_global_seed,
 )
 
@@ -384,6 +386,21 @@ def train_audio_loop_dit(
                         f"Epoch {epoch} | Val Loss={val_loss:.4f} | Proxy FAD={proxy_fad:.2f}"
                     ),
                 )
+                if bool(tr_cfg.get("export_wav", False)):
+                    wav_dir = run_paths.root / "audio_samples" / f"epoch_{epoch:03d}"
+                    for w_idx in range(min(4, gen_mels.shape[0])):
+                        wav = mel_m11_to_waveform(
+                            gen_mels[w_idx],
+                            sample_rate=int(a_cfg["sample_rate"]),
+                            n_fft=int(a_cfg["n_fft"]),
+                            hop_length=int(a_cfg["hop_length"]),
+                            n_mels=int(a_cfg["n_mels"]),
+                        )
+                        save_waveform_wav(
+                            wav,
+                            wav_dir / f"sample_{w_idx}_cls_{int(vis_labels[w_idx].item())}.wav",
+                            sample_rate=int(a_cfg["sample_rate"]),
+                        )
 
             logger.log_metrics(step=global_step, epoch=epoch, split="val", metrics=val_metrics)
 
