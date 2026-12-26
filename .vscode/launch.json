@@ -62,6 +62,18 @@
       ]
     },
     {
+      "name": "Phase 3B (Recommended): LoopedUNet-FM + Time-Gated Priors (CIFAR-10)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/train_unet_fm.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--config",
+        "configs/phase3_looped_unet_cifar10.yaml"
+      ]
+    },
+    {
       "name": "Phase 4 (Deep): AudioLoop-DiT + HPSS (~14M, 60 ep)",
       "type": "debugpy",
       "request": "launch",

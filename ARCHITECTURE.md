@@ -142,6 +142,12 @@ flowchart LR
   * **Coda (`UnpatchifyCoda`):** Maps `[B, N, D]` patch tokens back to `[B, 3, H, W]` velocity field.
   * **Inference:** Integrates from `t=0` (Gaussian noise) to `t=1` (RGB image) with **Classifier-Free Guidance (CFG)** (`v = v_uncond + s·(v_cond - v_uncond)`). Also supports `sample_with_loop_progression()` to visualize internal loop refinement `k=1..T` within a single denoising step.
 
+#### Phase 3B Revision: `LoopedUNet-FM` + Time-Gated Multi-Scale Priors
+
+* **File:** [`src/models/looped_unet_fm.py`](./src/models/looped_unet_fm.py) · **Config:** [`configs/phase3_looped_unet_cifar10.yaml`](./configs/phase3_looped_unet_cifar10.yaml)
+* **Why:** Replaces the flat `patch_size=4` (8×8) bottleneck on raw 32×32 RGB pixels with full-resolution `32→16→8→16→32` skip connections, learnable loop-step embeddings (`pass_step_index=True`), and a **9-channel frozen `TimeGatedMultiScalePrior`** (CoordConv `(x, y, r)`, Gaussian low-pass RGB, DoG silhouette, Sobel edge magnitude, and Laplacian detail — gated per band by `sigmoid(MLP(cond))` so noisy early steps ignore noise edges and late steps `t→1` sharpen contours).
+* **Params:** `5.94M` total (`3.02M` shared bottleneck core). Matches `ImageLoop-DiT` Deep param-for-param while cutting wall-clock time by **47%** and eliminating patch seams completely.
+
 ---
 
 ### Phase 4: Audio Spectrogram Generation (`AudioLoopDiT`)

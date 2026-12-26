@@ -1,0 +1,63 @@
+# Phase 3B: Looped Multi-Scale U-Net Flow-Matching (LoopedUNet-FM) on Real CIFAR-10
+# Full-resolution 32->16->8->16->32 skips + weight-tied LoopedBlock bottleneck (step_idx embed)
+# + frozen TimeGatedMultiScalePrior (CoordConv + Gaussian low-pass + DoG + Sobel + Laplacian).
+_base_: base.yaml
+
+experiment:
+  phase: "phase3_looped_unet_fm"
+  run_name: "looped_unet_cifar10_fp16"
+
+compute:
+  device: "auto"
+  precision: "float16"       # Native Turing FP16 Tensor Cores
+  compile: false
+
+logging:
+  log_every_n_steps: 100
+  plot_every_n_steps: 400
+  plot_dpi: 150
+  ema_alpha: 0.15
+
+deep_supervision:
+  schedule: "exponential"
+  decay: 0.75
+  normalize: true
+
+dataset:
+  source: "cifar10"
+  image_size: 32
+  horizontal_flip: true
+  train_samples: 50000
+  val_samples: 1024
+  batch_size: 128
+  num_workers: 0
+
+model:
+  in_channels: 3
+  image_size: 32
+  base_channels: 64          # 64 -> 128 -> 256 multi-scale channels
+  cond_dim: 256
+  num_heads: 4
+  num_loops: 3               # Weight-tied bottleneck loops (with learnable loop_step_embed)
+  num_classes: 10
+  class_dropout_prob: 0.1
+  dropout: 0.1
+  use_time_gated_priors: true
+  injection_mode: "add"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  gradient_checkpointing: false
+
+training:
+  epochs: 40
+  lr: 2.0e-4
+  warmup_steps: 500
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  ema_decay: 0.999
+  use_logit_normal_t: false  # Uniform t works cleanly with TimeGatedMultiScalePrior
+  sampler: "heun"
+  num_inference_steps: 32
+  cfg_scale: 1.5
+  save_samples_every_n_epochs: 5
+  num_visual_samples: 10     # One sample per CIFAR-10 class for side-by-side vs. real strip

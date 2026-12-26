@@ -6,6 +6,11 @@ from src.models.image_loop_dit import (
     ImageLoopDiTOutput,
     compute_flow_matching_targets,
 )
+from src.models.looped_unet_fm import (
+    LoopedUNetFM,
+    LoopedUNetFMOutput,
+    TimeGatedMultiScalePrior,
+)
 from src.models.ocr_dual_loop import (
     AutoregressiveOCRBaseline,
     CrossAttnTransformerCore,
@@ -41,8 +46,11 @@ __all__ = [
     "IGSLOutput",
     "ImageLoopDiT",
     "ImageLoopDiTOutput",
+    "LoopedUNetFM",
+    "LoopedUNetFMOutput",
     "MultiScaleConvCore",
     "TASK_TO_ID",
+    "TimeGatedMultiScalePrior",
     "UnifiedAetherLoop",
     "UnifiedLoopedCore",
     "UnifiedTaskOutput",

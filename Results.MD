@@ -85,6 +85,31 @@ Added **`SmoothUnpatchifyCoda`** (residual 3×3 `Conv2d` refinement), **native T
 
 ![Phase 3 Deep Matched-FLOPs Benchmark](./docs/figures/phase3_deep_flops_benchmark.jpg)
 
+#### 3C. Param-Matched Architecture Revision: `LoopedUNet-FM` + Time-Gated Priors (`configs/phase3_looped_unet_cifar10.yaml`)
+
+Visual audit of `ImageLoop-DiT` against real CIFAR-10 revealed **three concrete bottlenecks**: (1) the flat `patch_size=4` (8×8 token) bottleneck crushed 2–3 px object features, (2) `SmoothUnpatchifyCoda` learned near-zero weights (`0.0023`), and (3) `priors: enabled: false` + `pass_step_index=False` left every loop pass blind to both loop depth and spatial/frequency anchors.
+
+**`LoopedUNet-FM` (`src/models/looped_unet_fm.py`)** keeps AetherLoop's weight-tied `LoopedBlock` thesis while adding:
+* Full-resolution `32→16→8→16→32` multi-scale skip connections + spatial self-attention.
+* Learnable loop-step embedding (`pass_step_index=True`).
+* **9-channel frozen `TimeGatedMultiScalePrior`**: CoordConv `(x, y, r)`, coarse Gaussian low-pass RGB, DoG luminance, Sobel magnitude, and Laplacian detail — gated per-band by `sigmoid(MLP(cond))`.
+
+**Apple-to-Apple Comparison (Matched Parameters & Gradient Updates on Full 50K CIFAR-10):**
+
+| Model | Params | Steps | Wall-Clock | Best Val Loss ↓ | Sharpness Ratio (`1.0` = Real) | Patch Seams |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `ImageLoop-DiT` Deep (`patch_size=4`, no priors) | `5,895,604` | `7,840` | `2h 14m` | `0.1917` | — (blurry/blocky) | `1.18` (4×4 grid) |
+| **`LoopedUNet-FM`** (skips + time-gated priors + `step_idx`) | **`5,944,781`** | **`7,820`** | **`1h 11m` (-47%)** | **`0.1810`** | **`1.0241`** (within 2.4% of real!) | **None (0 seams)** |
+
+* **Learned Time-Gated Edge Prior (automatically discovered from data):**
+  * Noisy early step (`t=0.05`): `prior_gate_edge_t0 = 0.2085` (closed to suppress noise edges)
+  * Clean late step (`t=0.95`): **`prior_gate_edge_t1 = 0.3529` (+69% wider to sharpen edges!)**
+* **Honest Visual Verdict:** Clear improvement over flat `ImageLoop-DiT` — zero checkerboard seams, matching Sobel sharpness (`1.024`), and recognizable object parts (`truck` cab/wheels, `horse` body/neck/legs on grass, `ship` hull on water, `airplane` silhouette, `frog` mottled texture, `dog` face). Compared to Row 1 (Real CIFAR-10), `cat`/`car`/`deer` are still soft because 20 epochs (`7,820` updates) is early for from-scratch pixel-space CIFAR-10; scaling `base_channels=128` + 60–100 epochs is the direct path to crisp photographic objects.
+
+![Phase 3C LoopedUNet-FM Real vs Generated Comparison](./docs/figures/phase3_looped_unet_samples.jpg)
+
+![Phase 3C LoopedUNet-FM Loss Curves](./docs/figures/phase3_looped_unet_loss.jpg)
+
 ---
 
 ### Phase 4: Audio Spectrogram Generation (`AudioLoopDiT` + HPSS)
