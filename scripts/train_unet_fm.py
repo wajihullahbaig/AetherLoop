@@ -167,6 +167,10 @@ def train_looped_unet_fm(config: dict[str, Any]) -> dict[str, Any]:
     train_ds = RGBImageGenDataset.from_config(config, split="train")
     val_ds = RGBImageGenDataset.from_config(config, split="val")
     ds_cfg = config["dataset"]
+    source_name = str(ds_cfg.get("source", "cifar10")).strip().lower()
+    class_names: Sequence[str] = (
+        CIFAR10_CLASS_NAMES if source_name == "cifar10" else tuple(f"cls_{c}" for c in range(10))
+    )
     batch_size = int(ds_cfg["batch_size"])
     pin_memory = device.type == "cuda"
 
@@ -200,16 +204,19 @@ def train_looped_unet_fm(config: dict[str, Any]) -> dict[str, Any]:
     # Optional REPA / HASTE frozen DINOv2 semantic teacher (zero inference overhead!)
     repa_cfg = config.get("repa", {})
     use_repa = bool(repa_cfg.get("enabled", False)) and (arch == "iterative_unet")
+    eval_cfg = config.get("evaluation", {})
+    eval_dinov2_fid = bool(eval_cfg.get("dinov2_fid", False))
     repa_teacher: FrozenDINOv2Teacher | None = None
     repa_loss_fn: REPAProjectionLoss | None = None
     repa_base_coeff = float(repa_cfg.get("coeff", 0.5))
     repa_decay_after = float(repa_cfg.get("decay_after_frac", 0.65))
     repa_loop_idx = int(repa_cfg.get("loop_idx", 2))
-    if use_repa:
+    if use_repa or eval_dinov2_fid:
         repa_teacher = FrozenDINOv2Teacher(
             model_name=str(repa_cfg.get("teacher_model", "vit_small_patch14_dinov2.lvd142m")),
             img_size=int(repa_cfg.get("teacher_img_size", 224)),
         ).to(device)
+    if use_repa and repa_teacher is not None:
         student_ch = int(config["model"].get("base_channels", 48)) * 4
         repa_loss_fn = REPAProjectionLoss(
             student_channels=student_ch,
@@ -414,11 +421,11 @@ def train_looped_unet_fm(config: dict[str, Any]) -> dict[str, Any]:
                     real_01=real_panel_01,
                     gen_01=gen_01,
                     loop_prog_01=prog_01,
-                    class_names=CIFAR10_CLASS_NAMES,
+                    class_names=class_names,
                     output_path=run_paths.samples / f"epoch_{epoch:03d}.jpg",
                     title=(
-                        f"LoopedUNet-FM (T={model.default_num_loops}, Time-Gated Priors) — "
-                        f"Epoch {epoch} | Val={val_loss:.4f} | SharpRatio={sharp_ratio:.2f}"
+                        f"{arch} ({source_name} {model.image_size}px, T={model.default_num_loops}, "
+                        f"REPA={use_repa}) — Epoch {epoch} | Val={val_loss:.4f} | Sharp={sharp_ratio:.2f}"
                     ),
                     dpi=int(log_cfg.get("plot_dpi", 150)),
                 )
@@ -438,7 +445,7 @@ def train_looped_unet_fm(config: dict[str, Any]) -> dict[str, Any]:
 
         plotter.plot_all(logger.records)
         logger.info(
-            f"Finished LoopedUNet-FM | best_val_loss={best_val_loss:.4f} | "
+            f"Finished {arch} (REPA={use_repa}) | best_val_loss={best_val_loss:.4f} | "
             f"peak_vram_mb={get_peak_vram_mb(device):.1f}"
         )
     return {"run_dir": str(run_paths.root), "best_val_loss": best_val_loss, "num_params": num_params}

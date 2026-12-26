@@ -43,6 +43,7 @@ def _load_rgb_torchvision_split(
     source: str,
     data_root: Path,
     split: Literal["train", "val"],
+    split_override: str | None = None,
 ) -> Dataset[Any]:
     from torchvision import datasets
 
@@ -61,9 +62,12 @@ def _load_rgb_torchvision_split(
 
     if key == "cifar10":
         return datasets.CIFAR10(root=str(dataset_dir), train=(split == "train"), download=False)
+    resolved_split = split_override or ("train" if split == "train" else "val")
+    if resolved_split not in ("train", "val", "test"):
+        raise ValueError(f"Unsupported Flowers102 split '{resolved_split}'.")
     return datasets.Flowers102(
         root=str(dataset_dir),
-        split="train" if split == "train" else "val",
+        split=resolved_split,
         download=False,
     )
 
@@ -113,6 +117,7 @@ class RGBImageGenDataset(Dataset[dict[str, torch.Tensor]]):
         use_sobel: bool = True,
         use_hessian: bool = False,
         pyramid_on_luminance: bool = False,
+        split_override: str | None = None,
         base_dataset: Dataset[Any] | None = None,
     ) -> None:
         self.source: ImageGenSource = source
@@ -126,7 +131,10 @@ class RGBImageGenDataset(Dataset[dict[str, torch.Tensor]]):
             base_dataset
             if base_dataset is not None
             else _load_rgb_torchvision_split(
-                source=source, data_root=Path(data_root), split=split
+                source=source,
+                data_root=Path(data_root),
+                split=split,
+                split_override=split_override,
             )
         )
         total = len(self._base)  # type: ignore[arg-type]
@@ -160,6 +168,8 @@ class RGBImageGenDataset(Dataset[dict[str, torch.Tensor]]):
         data_root = Path(str(config.get("data", {}).get("root", "data")))
         max_samples_key = "train_samples" if split == "train" else "val_samples"
         raw_max = d_cfg.get(max_samples_key)
+        split_override_key = "train_split" if split == "train" else "val_split"
+        raw_split_override = d_cfg.get(split_override_key)
         return cls(
             source=d_cfg.get("source", "cifar10"),
             data_root=data_root,
@@ -172,6 +182,7 @@ class RGBImageGenDataset(Dataset[dict[str, torch.Tensor]]):
             use_sobel=bool(p_cfg.get("use_sobel", True)),
             use_hessian=bool(p_cfg.get("use_hessian", False)),
             pyramid_on_luminance=bool(p_cfg.get("pyramid_on_luminance", False)),
+            split_override=str(raw_split_override) if raw_split_override is not None else None,
         )
 
     def __len__(self) -> int:

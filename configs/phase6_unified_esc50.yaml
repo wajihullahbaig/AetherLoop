@@ -1,0 +1,86 @@
+# Phase 6 Real-Data: Unified AetherLoop (~15.3M, 95%+ shared core) with ALL REAL DATASETS:
+#   - image_cls / image_gen: CIFAR-10 (real 32x32 RGB, 50K train)
+#   - audio_gen:             ESC-50 (real environmental audio, 50 classes, HPSS-anchored)
+#   - text_gen:              TinyShakespeare (real 1.1 MB char-level corpus)
+
+experiment:
+  phase: "phase6_unified_esc50"
+  run_name: "unified_aetherloop_real_esc50"
+  output_root: "outputs"
+
+compute:
+  device: "auto"
+  precision: "float16"
+  compile: false
+
+logging:
+  log_every_n_steps: 50
+  plot_every_n_steps: 400
+  plot_dpi: 150
+  ema_alpha: 0.15
+
+deep_supervision:
+  schedule: "exponential"
+  decay: 0.75
+  normalize: true
+
+model:
+  d_model: 512
+  n_heads: 8
+  ffn_mult: 4
+  core_depth: 3
+  num_loops: 3
+  dropout: 0.05
+  image_channels: 3
+  image_size: 32
+  image_patch_size: 2
+  image_num_classes: 10
+  use_vision_prior: true
+  mel_size: 64
+  audio_patch_size: 4
+  audio_num_classes: 50
+  use_hpss_anchor: true
+  hpss_kernel: 11
+  use_spatial_refine: true
+  refine_channels: 64
+  max_text_len: 128
+  class_dropout_prob: 0.1
+  injection_mode: "add"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  gradient_checkpointing: false
+
+audio:
+  sample_rate: 16000
+  duration_seconds: 1.0
+  n_fft: 512
+  hop_length: 256
+  n_mels: 64
+  n_frames: 64
+
+dataset:
+  image_source: "cifar10"
+  audio_source: "esc50"
+  horizontal_flip: true
+  image_train_samples: null
+  image_val_samples: 1024
+  text_seq_len: 128
+  text_train_samples: null
+  text_val_samples: 256
+  batch_size: 64
+  num_workers: 0
+
+training:
+  epochs: 6
+  steps_per_epoch: 240        # 1,440 total steps (360/task)
+  lr: 0.0004
+  warmup_steps: 120
+  weight_decay: 0.01
+  min_lr: 0.00001
+  ema_decay: 0.995
+  use_logit_normal_t: true
+  sampler: "heun"
+  num_inference_steps: 24
+  cfg_scale: 2.0
+  text_prompt: "First Citizen:\n"
+  text_max_new_tokens: 220

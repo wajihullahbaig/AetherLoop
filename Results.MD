@@ -154,6 +154,27 @@ Replacing the blind 4×4 RGB proxy FID with true Fréchet Distance on frozen **`
 
 * **Conclusion:** **No** — on tiny 32×32 CIFAR-10 with a `3.44M` student, `REPA` matched the baseline to 3 decimal places while costing ~2.5× more wall-clock time (`dinov2_fid=1.3920` @ ep 5, `repa_loss` fell `0.998 → 0.44`). `REPA` is designed for **higher-resolution images (e.g. Flowers-102 64/128+, ImageNet 256+)** and larger backbones. **Our previous `IterativeUNet-FM` (`3.44M`) remains strictly the best CIFAR-10 result.**
 
+#### 3F. `Flowers-102`: Pixel Space (`64×64`) REPA Ablation vs. Latent SD-VAE Breakthrough (`128×128`)
+
+To test whether `DINOv2-224` REPA/HASTE helps at higher resolution — and then resolve pixel-space blur directly — we ran three `IterativeUNet-FM` experiments on **real open-source `Oxford Flowers-102`** (`102` species, `val` = 1,020 images):
+
+| Run | Space / Res | Params | Steps | Best Val Loss ↓ | `DINOv2-FID` (`N=128`) ↓ | `SharpRatio` (`~1.0`) | Peak VRAM | Speed (warm GPU) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **P3E-A No-REPA** | Pixel `64×64` | `3.47M` | `1,930` | `0.2735` | `1.3906` | `0.9774` | `5,150.5 MB` | `18.5 /s` |
+| **P3E-B +`DINOv2-224` REPA** | Pixel `64×64` | `3.47M` | `1,930` | `0.2753` | `1.3994` | `0.9922` | `5,170.2 MB` | `20.6 /s` |
+| **P3F Latent `SD-VAE`** | **Latent `16×16×4` → `128×128`** | **`12.45M`** | **`9,040`** | **`0.8897`** *(latent)* | **`0.6567` (-52.8%!)** | **`1.0013`** | **`3,057.6 MB` (-40.6%!)** | **`163.4 /s` (8.8×!)** |
+
+* **Key Findings:**
+  1. **REPA negative result confirmed at `64×64` too:** On compact `3.47M` pixel-space U-Nets over ~`1,930` steps, `DINOv2-224` REPA/HASTE tied the plain baseline (`DINOv2-FID 1.3994` vs `1.3906`, visually near-identical blobs). Meanwhile, **full-network recurrence itself worked strongly** (`+17.6%` val loop gain at ep 3, `+8.4%` at ep 10, `99.8%` grad norm in loop, edge gate auto-opened `0.5603 → 0.6676`).
+  2. **Frozen `SD-VAE` (`stabilityai/sd-vae-ft-mse`) latent space was the breakthrough:** Pre-caching all `7,169 × 2 = 14,338` flipped train images + `1,020` val images into a **`31.1 MB`** `float16` latent tensor (`mean=0.0573, std=0.7985, range=[-4.65, 4.67]`) cut VRAM by **40.6%**, jumped warm-GPU throughput **8.8×** (`588 /s` peak cold, `163 /s` throttled), slashed **`DINOv2-FID` by 52.8% (`1.3906 → 0.6567`)**, and hit **`SharpRatio=1.0013`** on **`4×` more pixels (`128×128`)**.
+  3. **Honest Visual Verdict:** Massive leap from unrecognizable blobs to **actual sharp flowers** — `cls_0` (pink primrose with radial veins + green stamen center), `cls_4` (photorealistic orange marigold with distinct petals & dark disc), `cls_6` (crisp white orchids on dark backdrop), `cls_8` (blue-violet bellflowers), `cls_9` (spiky globe thistle). Honest remaining flaws: `cls_1` (striped pouch artifact), `cls_3` (soft blur), and `cls_5` (tangled petals), plus mild overfitting after epoch 65 (`best_val=0.8897` → final `0.9019`, where `t=1→2` provides all loop gain: `0.9069 → 0.8998 → 0.9016`).
+
+![Flowers-102 Breakthrough: Pixel 64px vs. Latent SD-VAE 128px](./docs/figures/pixel_vs_latent_flowers.jpg)
+
+![Phase 3F Latent Flowers-102 128px Samples (Epoch 80)](./docs/figures/phase3f_latent_flowers128_samples.jpg)
+
+![Phase 3F Latent Flowers-102 Per-Loop Loss Curves](./docs/figures/phase3f_latent_flowers128_per_loop.jpg)
+
 ---
 
 ### Phase 4: Audio Spectrogram Generation (`AudioLoopDiT` + HPSS)
@@ -305,7 +326,8 @@ This section tracks full **real-world open-source dataset** runs (each strictly 
 | **Phase 2: Dual-Space OCR** | EMNIST Balanced | ~560 MB | Pending download & run | *TBD (CER / WER / EPE)* | `python scripts/download_data.py --dataset emnist` |
 | **Phase 2: Dual-Space OCR** | IIIT5K-Words | ~100 MB | Pending download & run | *TBD (CER / WER)* | `python scripts/download_data.py --dataset iiit5k` |
 | **Phase 3: ImageLoop-DiT** | CIFAR-10 (32×32 RGB, 50K) | ~170 MB | **Deep Run Done (5.9M, 40 ep)** | Best Val Loss **`0.1917`**, Seam **`1.18`**, `S=20,T=2` FID `0.14` (15.3% faster) | `python scripts/train_image_gen.py --config configs/phase3_image_loop_dit_deep.yaml --benchmark-flops` |
-| **Phase 3: ImageLoop-DiT** | Oxford-102 Flowers (RGB) | ~660 MB | **Downloaded / Ready** | *TBD (ideal for DINOv2/REPA at 64–128 px)* | `python scripts/train_image_gen.py --config configs/phase3_image_loop_dit.yaml` |
+| **Phase 3: `IterativeUNet-FM`** | **Oxford-102 Flowers (`64px` pixel)** | ~660 MB | **Done (P3E A/B)** | No-REPA: `DINOv2-FID` **`1.3906`** (`0.2735`) · +REPA: `1.3994` (`0.2753`) — both soft blobs | `python scripts/train_unet_fm.py --config configs/phase3_flowers102_iterative_unet.yaml` |
+| **Phase 3F: Latent `IterativeUNet-FM`** | **Oxford-102 Flowers (`128px`, SD-VAE)** | **~660 MB + 31 MB cache** | **Done (12.45M, 80 ep)** | **`DINOv2-FID 0.6567` (-52.8%!)**, **`SharpRatio 1.0013`**, `best_val=0.8897`, `3,058 MB` VRAM | `python scripts/train_latent_fm.py --config configs/phase3f_latent_flowers128.yaml` |
 | **Phase 4: AudioLoop-DiT** | **ESC-50 (2,000 × 5s WAV, 50 cls)** | **~843 MB** | **Completed (FP16 + WAV)** | Best Val Loss **`0.1409`**, Loop **`+7.85%`**, `S=20,T=2` FAD `0.50` (**-37.6% faster**), 4 `.wav` exported | `python scripts/train_audio.py --config configs/phase4_esc50_real_audio.yaml --benchmark-flops` |
 | **Phase 6: Unified (Image)** | CIFAR-10 (real, 50K) | ~170 MB | **HQ Run Done (15.3M)** | Cls Acc **`53.32%`**, Gen Loss `0.2284`, Seam `1.22` (8 ep / 640 steps/task) | `python scripts/train_unified.py --config configs/phase6_unified_hq.yaml` |
 | **Phase 6: Unified (Text)** | TinyShakespeare (real, full) | ~1.1 MB | **HQ Run Done (15.3M)** | Val Loss **`1.6545`**, BPC **`2.3870`** (8 ep / 640 steps/task) | `python scripts/download_data.py --dataset tiny_shakespeare` |

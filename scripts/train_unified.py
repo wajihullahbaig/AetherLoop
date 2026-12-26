@@ -144,8 +144,11 @@ def _save_unified_sample_panel(
         ax = fig.add_subplot(gs[1, i])
         ax.imshow(mels[i, 0].numpy(), cmap="magma", origin="lower", aspect="auto")
         a_lbl = ""
-        if audio_labels is not None and audio_class_names is not None:
-            a_lbl = audio_class_names[audio_labels[i] % len(audio_class_names)]
+        if audio_labels is not None:
+            if audio_class_names is not None:
+                a_lbl = audio_class_names[audio_labels[i] % len(audio_class_names)]
+            else:
+                a_lbl = f"cls_{audio_labels[i]}"
         ax.set_title(f"Gen Audio Mel: {a_lbl}", fontsize=9, fontweight="bold")
         ax.axis("off")
 

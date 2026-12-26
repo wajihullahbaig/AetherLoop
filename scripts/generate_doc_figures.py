@@ -309,6 +309,11 @@ def main() -> int:
         "phase3_looped_unet_fm/*/plots/loss_curves.jpg": "phase3_looped_unet_loss.jpg",
         "phase3_iterative_unet_fm/*/plots/samples/epoch_*.jpg": "phase3_iterative_unet_samples.jpg",
         "phase3_iterative_unet_fm/*/plots/per_loop_loss.jpg": "phase3_iterative_unet_per_loop.jpg",
+        "phase3e_flowers102/*norepa*/plots/samples/epoch_010.jpg": "phase3e_flowers64_norepa_samples.jpg",
+        "phase3e_flowers102/*_repa_*/plots/samples/epoch_010.jpg": "phase3e_flowers64_repa_samples.jpg",
+        "phase3f_latent_flowers128/*/plots/samples/epoch_080.jpg": "phase3f_latent_flowers128_samples.jpg",
+        "phase3f_latent_flowers128/*/plots/loss_curves.jpg": "phase3f_latent_flowers128_loss.jpg",
+        "phase3f_latent_flowers128/*/plots/per_loop_loss.jpg": "phase3f_latent_flowers128_per_loop.jpg",
         "phase4_audio_esc50/*/plots/samples/epoch_*.jpg": "phase4_esc50_samples.jpg",
         "phase4_audio_esc50/*/plots/flops_matched_benchmark.jpg": "phase4_esc50_flops_benchmark.jpg",
         "phase6_unified/*/plots/samples/epoch_*.jpg": "unified_aetherloop_smoke_samples.jpg",
@@ -377,6 +382,51 @@ def main() -> int:
     fig.savefig(hq_cmp, format="jpeg", dpi=180, bbox_inches="tight", facecolor="white")
     plt.close(fig)
     generated.append(hq_cmp)
+
+    # Build Pixel (64px) vs. Latent SD-VAE (128px) Flowers-102 breakthrough comparison chart
+    fl_cmp = DOCS_FIG_DIR / "pixel_vs_latent_flowers.jpg"
+    fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.1))
+    fig.patch.set_facecolor("white")
+
+    labels_fl = ["Pixel 64px\nNo-REPA\n(3.47M)", "Pixel 64px\n+DINOv2 REPA\n(3.47M)", "Latent 128px\nSD-VAE\n(12.45M)"]
+    colors_fl = ["#94a3b8", "#f59e0b", "#16a34a"]
+
+    ax = axes[0]
+    bars = ax.bar(labels_fl, [1.3906, 1.3994, 0.6567], color=colors_fl, width=0.55, edgecolor="#1e293b", lw=0.8)
+    ax.set_ylabel("DINOv2-FID (N=128, lower is better)", fontweight="bold")
+    ax.set_title("Real Semantic DINOv2-FID ↓", fontweight="bold")
+    ax.set_ylim(0, 1.75)
+    ax.grid(True, axis="y", linestyle="--", alpha=0.35)
+    for b in bars:
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.04, f"{b.get_height():.3f}",
+                ha="center", va="bottom", fontweight="bold", fontsize=9.5)
+
+    ax = axes[1]
+    bars = ax.bar(labels_fl, [5150.5, 5170.2, 3057.6], color=colors_fl, width=0.55, edgecolor="#1e293b", lw=0.8)
+    ax.set_ylabel("Peak GPU VRAM (MB)", fontweight="bold")
+    ax.set_title("Peak VRAM ↓ (4× More Pixels!)", fontweight="bold")
+    ax.set_ylim(0, 6400)
+    ax.grid(True, axis="y", linestyle="--", alpha=0.35)
+    for b in bars:
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 120, f"{b.get_height():,.0f}",
+                ha="center", va="bottom", fontweight="bold", fontsize=9.0)
+
+    ax = axes[2]
+    bars = ax.bar(labels_fl, [18.5, 20.6, 163.4], color=colors_fl, width=0.55, edgecolor="#1e293b", lw=0.8)
+    ax.set_ylabel("Throttled Throughput (samples/sec)", fontweight="bold")
+    ax.set_title("Training Speed ↑ (Warm Laptop GPU)", fontweight="bold")
+    ax.set_ylim(0, 205)
+    ax.grid(True, axis="y", linestyle="--", alpha=0.35)
+    for b in bars:
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 4, f"{b.get_height():.1f}",
+                ha="center", va="bottom", fontweight="bold", fontsize=9.5)
+
+    fig.suptitle("Flowers-102 Breakthrough: Pixel Space (64×64 Blobs) vs. Frozen SD-VAE Latent Space (128×128 Flowers)",
+                 fontsize=12.0, fontweight="bold", color="#0f172a")
+    fig.tight_layout(rect=(0, 0, 1, 0.92))
+    fig.savefig(fl_cmp, format="jpeg", dpi=180, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    generated.append(fl_cmp)
 
     print("\n=== Documentation Figures Saved ===")
     for p in generated:

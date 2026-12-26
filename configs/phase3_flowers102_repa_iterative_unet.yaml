@@ -1,0 +1,71 @@
+# Phase 3E-B: Flowers-102 (64x64) IterativeUNet-FM + Stage-Wise REPA/HASTE (Frozen DINOv2)
+# Exact apple-to-apple match vs. phase3_flowers102_iterative_unet.yaml (seed, splits, updates, arch).
+_base_: base.yaml
+
+experiment:
+  phase: "phase3e_flowers102"
+  run_name: "iter_unet_flowers64_repa_fp16"
+
+compute:
+  device: "auto"
+  precision: "float16"
+  compile: false
+
+logging:
+  log_every_n_steps: 96
+  plot_every_n_steps: 384
+  plot_dpi: 150
+  ema_alpha: 0.15
+
+deep_supervision:
+  schedule: "exponential"
+  decay: 0.50
+  normalize: true
+
+evaluation:
+  dinov2_fid: true
+
+repa:
+  enabled: true
+  teacher_model: "vit_small_patch14_dinov2.lvd142m"
+  teacher_img_size: 224      # 224/14 = exact 16x16 patch grid matching 64x64 U-Net bottleneck!
+  loop_idx: 2
+  coeff: 0.50
+  decay_after_frac: 0.65
+
+dataset:
+  source: "flowers102"
+  train_split: "test"
+  val_split: "val"
+  image_size: 64
+  horizontal_flip: true
+  train_samples: 6149
+  val_samples: 512
+  batch_size: 32
+  num_workers: 0
+
+model:
+  arch: "iterative_unet"
+  in_channels: 3
+  image_size: 64
+  base_channels: 48
+  cond_dim: 256
+  num_heads: 4
+  num_loops: 3
+  num_classes: 102
+  class_dropout_prob: 0.1
+  dropout: 0.1
+  use_time_gated_priors: true
+
+training:
+  epochs: 10
+  lr: 2.5e-4
+  warmup_steps: 150
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  ema_decay: 0.996
+  sampler: "heun"
+  num_inference_steps: 32
+  cfg_scale: 1.5
+  save_samples_every_n_epochs: 5
+  num_visual_samples: 10

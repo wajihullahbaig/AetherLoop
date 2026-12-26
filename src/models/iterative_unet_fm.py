@@ -128,6 +128,8 @@ class IterativeUNetFM(nn.Module):
         class_dropout_prob: float = 0.1,
         dropout: float = 0.1,
         use_time_gated_priors: bool = True,
+        clamp_range: float | None = 1.0,
+        est_clamp_range: float | None = 2.0,
     ) -> None:
         super().__init__()
         self.in_channels = int(in_channels)
@@ -136,6 +138,8 @@ class IterativeUNetFM(nn.Module):
         self.num_classes = int(num_classes)
         self.default_num_loops = int(default_num_loops)
         self.use_time_gated_priors = bool(use_time_gated_priors)
+        self.clamp_range = None if clamp_range is None else float(clamp_range)
+        self.est_clamp_range = None if est_clamp_range is None else float(est_clamp_range)
 
         self.time_embed = TimestepEmbedder(d_model=cond_dim)
         self.label_embed = LabelEmbedder(
@@ -182,6 +186,8 @@ class IterativeUNetFM(nn.Module):
             class_dropout_prob=float(m_cfg.get("class_dropout_prob", 0.1)),
             dropout=float(m_cfg.get("dropout", 0.1)),
             use_time_gated_priors=bool(m_cfg.get("use_time_gated_priors", True)),
+            clamp_range=m_cfg.get("clamp_range", 1.0),
+            est_clamp_range=m_cfg.get("est_clamp_range", 2.0),
         )
 
     def forward(
@@ -228,8 +234,10 @@ class IterativeUNetFM(nn.Module):
             else:
                 v_curr = v_curr + self.refine_scale[idx].to(dtype=delta_v.dtype) * delta_v
 
-            # Feed refined clean-image estimate back into the next loop's priors!
-            x_est = (x_t + (1.0 - t_view) * v_curr).clamp(-2.0, 2.0)
+            # Feed refined clean-image/latent estimate back into the next loop!
+            x_est = x_t + (1.0 - t_view) * v_curr
+            if self.est_clamp_range is not None:
+                x_est = x_est.clamp(-self.est_clamp_range, self.est_clamp_range)
 
             if return_all_outputs or k == steps:
                 loop_vels.append(v_curr)
@@ -283,7 +291,9 @@ class IterativeUNetFM(nn.Module):
                 x = x + 0.5 * dt * (v1 + v2)
             else:
                 x = x + dt * v1
-        return x.clamp(-1.0, 1.0)
+        if self.clamp_range is not None:
+            return x.clamp(-self.clamp_range, self.clamp_range)
+        return x
 
     @torch.no_grad()
     def sample_with_loop_progression(
@@ -321,12 +331,18 @@ class IterativeUNetFM(nn.Module):
                 if capture:
                     for v_u, v_c in zip(uncond_out.loop_velocities, cond_out.loop_velocities):
                         vk = v_u + cfg_scale * (v_c - v_u)
-                        loop_ests.append((x + (1.0 - t_val) * vk).clamp(-1.0, 1.0).detach().cpu())
+                        est_k = x + (1.0 - t_val) * vk
+                        if self.clamp_range is not None:
+                            est_k = est_k.clamp(-self.clamp_range, self.clamp_range)
+                        loop_ests.append(est_k.detach().cpu())
             else:
                 v1 = cond_out.final_velocity
                 if capture:
                     for vk in cond_out.loop_velocities:
-                        loop_ests.append((x + (1.0 - t_val) * vk).clamp(-1.0, 1.0).detach().cpu())
+                        est_k = x + (1.0 - t_val) * vk
+                        if self.clamp_range is not None:
+                            est_k = est_k.clamp(-self.clamp_range, self.clamp_range)
+                        loop_ests.append(est_k.detach().cpu())
 
             if sampler == "heun" and step_idx < num_steps - 1:
                 x_pred = x + dt * v1
@@ -340,4 +356,6 @@ class IterativeUNetFM(nn.Module):
                 x = x + 0.5 * dt * (v1 + v2)
             else:
                 x = x + dt * v1
-        return x.clamp(-1.0, 1.0), loop_ests
+        if self.clamp_range is not None:
+            return x.clamp(-self.clamp_range, self.clamp_range), loop_ests
+        return x, loop_ests

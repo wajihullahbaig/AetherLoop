@@ -1,0 +1,56 @@
+# Phase 3F: Latent-Space IterativeUNet-FM on Flowers-102 (128x128 RGB -> 16x16x4 SD-VAE Latents)
+# 12x spatial compression + frozen sd-vae-ft-mse decoder = sharp petals & fast single-GPU training!
+_base_: base.yaml
+
+experiment:
+  phase: "phase3f_latent_flowers128"
+  run_name: "latent_iter_unet_flowers128_fp16"
+
+compute:
+  device: "auto"
+  precision: "float16"
+  compile: false
+
+logging:
+  log_every_n_steps: 250
+  plot_every_n_steps: 1000
+  plot_dpi: 150
+  ema_alpha: 0.15
+
+deep_supervision:
+  schedule: "exponential"
+  decay: 0.50
+  normalize: true
+
+dataset:
+  source: "flowers102"
+  cache_path: "data/latents/flowers102_128_sdvae.pt"
+  batch_size: 128
+
+model:
+  in_channels: 4
+  image_size: 16
+  base_channels: 96          # 96->192->384 full-network weight-tied U-Net (~13.5M params)
+  cond_dim: 256
+  num_heads: 4
+  num_loops: 3
+  num_classes: 102
+  class_dropout_prob: 0.20   # Strong CFG support for both sharp class & unconditional petals
+  dropout: 0.10
+  use_time_gated_priors: false
+  clamp_range: 6.0           # Allow full SD-VAE latent range (never crush to [-1, 1]!)
+  est_clamp_range: 6.0
+
+training:
+  epochs: 80                 # 14,338 flipped latents / 128 = 113 steps/ep -> ~9,040 updates!
+  lr: 3.0e-4
+  warmup_steps: 400
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  ema_decay: 0.998
+  use_logit_normal_t: true
+  sampler: "heun"
+  num_inference_steps: 32
+  cfg_scale: 3.0
+  save_samples_every_n_epochs: 20
+  num_visual_samples: 10
