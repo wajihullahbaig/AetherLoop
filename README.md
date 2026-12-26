@@ -163,4 +163,5 @@ aetherloop/
 
 ### Phase 7 (Optional / Later): Audio Vocoder & Waveform Playback
 
-- [x] ~~**7.1:** Add lightweight Griffin-Lim vocoder (`src/utils/vocoder.py`) converting generated Phase 4 / Phase 6 log-Mel spectrograms into playable 16 kHz `.wav` audio.~~ *(Optional neural HiFi-GAN vocoder for higher acoustic fidelity remains future work.)*
+- [x] ~~**7.1:** Add lightweight Griffin-Lim vocoder (`src/utils/vocoder.py`) converting generated Phase 4 / Phase 6 log-Mel spectrograms into playable 16 kHz `.wav` audio.~~
+- [x] ~~**7.2:** Add frozen pretrained Neural HiFi-GAN vocoder (`microsoft/speecht5_hifigan` in `src/utils/vocoder.py`) + side-by-side ESC-50 round-trip benchmark (`scripts/compare_vocoders.py`).~~

@@ -325,6 +325,9 @@ def main() -> int:
         "phase6l_unified_latent/*/plots/samples/epoch_008.jpg": "phase6l_unified_latent_samples.jpg",
         "phase6l_unified_latent/*/plots/loss_curves.jpg": "phase6l_unified_latent_curves.jpg",
         "phase6l_unified_latent/*/plots/metrics_overview.jpg": "phase6l_unified_latent_overview.jpg",
+        "phase6l_unified_latent_t5/*/plots/samples/epoch_016.jpg": "phase6l_t5_long_samples.jpg",
+        "phase6l_unified_latent_t5/*/plots/loss_curves.jpg": "phase6l_t5_long_curves.jpg",
+        "phase6l_unified_latent_t5/*/plots/per_loop_loss.jpg": "phase6l_t5_long_per_loop.jpg",
     }
     for pattern, dest_name in copy_map.items():
         src = _latest_file(pattern)
@@ -469,6 +472,36 @@ def main() -> int:
     fig.savefig(dit_flops_path, format="jpeg", dpi=180, bbox_inches="tight", facecolor="white")
     plt.close(fig)
     generated.append(dit_flops_path)
+
+    # Build Phase 6L T=3 (8 ep) vs T=5 Long (16 ep) Unified Comparison Chart
+    t35_path = DOCS_FIG_DIR / "phase6l_t3_vs_t5_comparison.jpg"
+    fig, axes = plt.subplots(1, 4, figsize=(15.0, 4.0))
+    fig.patch.set_facecolor("white")
+    pair_lbls = ["T=3\n(8 ep)", "T=5 Long\n(16 ep)"]
+    pair_cols = ["#64748b", "#2563eb"]
+
+    panels = [
+        ("Flowers-102 Cls Acc (%) ↑", [63.28, 69.92], 85.0, "{:.1f}%", "Top-1 Acc (%)"),
+        ("Flowers-102 Gen Val Loss ↓", [0.9766, 0.9291], 1.15, "{:.3f}", "Latent FM MSE"),
+        ("Real ESC-50 Mel L1 ↓", [0.0970, 0.0894], 0.125, "{:.4f}", "Log-Mel L1"),
+        ("TinyShakespeare BPC ↓", [2.3859, 2.0418], 2.95, "{:.3f}", "Bits / Char"),
+    ]
+    for ax, (title, vals, ylim, fmt, ylabel) in zip(axes, panels):
+        bars = ax.bar(pair_lbls, vals, color=pair_cols, width=0.52, edgecolor="#1e293b", lw=0.8)
+        ax.set_title(title, fontsize=9.8, fontweight="bold")
+        ax.set_ylabel(ylabel, fontweight="bold", fontsize=8.5)
+        ax.set_ylim(0, ylim)
+        ax.grid(True, axis="y", linestyle="--", alpha=0.35)
+        for b in bars:
+            ax.text(b.get_x() + b.get_width() / 2, b.get_height() + ylim * 0.025,
+                    fmt.format(b.get_height()), ha="center", va="bottom", fontweight="bold", fontsize=9.0)
+
+    fig.suptitle("Phase 6L Scaling (Same 15.42M Params, 95.3% Shared Core): T=3 (8 ep) vs. T=5 Long (16 ep) on 100% Real Data",
+                 fontsize=11.6, fontweight="bold", color="#0f172a")
+    fig.tight_layout(rect=(0, 0, 1, 0.90))
+    fig.savefig(t35_path, format="jpeg", dpi=180, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    generated.append(t35_path)
 
     print("\n=== Documentation Figures Saved ===")
     for p in generated:

@@ -659,21 +659,30 @@ def train_unified_aetherloop(
                 else {"color_mean_l1": 0.0, "color_std_l1": 0.0}
             )
 
-            # Optional Phase 7.1 Griffin-Lim .wav export for generated real audio spectrograms
+            # Optional Phase 7 Griffin-Lim & Neural HiFi-GAN .wav export
             if bool(tr_cfg.get("export_wav", False)) and (epoch == epochs or epoch == 1):
-                from src.utils.vocoder import mel_m11_to_waveform, save_waveform_wav
+                from src.utils.vocoder import HiFiGANVocoder, mel_m11_to_waveform, save_waveform_wav
 
+                voc_mode = str(tr_cfg.get("vocoder", "griffin_lim")).strip().lower()
                 wav_dir = run_paths.root / "audio_samples" / f"epoch_{epoch:03d}"
                 wav_dir.mkdir(parents=True, exist_ok=True)
-                for wi in range(gen_mels_cpu.shape[0]):
-                    wav = mel_m11_to_waveform(
-                        gen_mels_cpu[wi],
-                        sample_rate=int(a_cfg["sample_rate"]),
-                        n_fft=int(a_cfg["n_fft"]),
-                        hop_length=int(a_cfg["hop_length"]),
-                        n_mels=int(a_cfg["n_mels"]),
-                    )
-                    save_waveform_wav(wav, wav_dir / f"unified_audio_{wi}.wav", sample_rate=int(a_cfg["sample_rate"]))
+                sr_out = int(a_cfg["sample_rate"])
+                if voc_mode in ("griffin_lim", "both"):
+                    for wi in range(gen_mels_cpu.shape[0]):
+                        wav = mel_m11_to_waveform(
+                            gen_mels_cpu[wi],
+                            sample_rate=sr_out,
+                            n_fft=int(a_cfg["n_fft"]),
+                            hop_length=int(a_cfg["hop_length"]),
+                            n_mels=int(a_cfg["n_mels"]),
+                        )
+                        save_waveform_wav(wav, wav_dir / f"unified_audio_{wi}_gl.wav", sample_rate=sr_out)
+                if voc_mode in ("hifigan", "both"):
+                    hifi = HiFiGANVocoder().to(device)
+                    for wi in range(gen_mels_cpu.shape[0]):
+                        wav_h = hifi.mel_m11_to_waveform(gen_mels_cpu[wi])
+                        save_waveform_wav(wav_h, wav_dir / f"unified_audio_{wi}_hifigan.wav", sample_rate=sr_out)
+                    del hifi
 
             sample_jpg = _save_unified_sample_panel(
                 images_01=gen_imgs_01,

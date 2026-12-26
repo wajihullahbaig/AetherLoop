@@ -1,0 +1,89 @@
+# Phase 6L-Long (T=5): Extended Latent Unified Multi-Modal AetherLoop (100% Real Data!)
+# Exact same 15.42M params (95.3% shared core!), scaled to:
+#   - T = 5 internal loops (effective depth: 3 * 5 = 15 AdaLN Transformer layers!)
+#   - 16 epochs * 320 steps = 5,120 updates (1,280 steps/task = 2x longer than Phase 6L!)
+#   - Exports BOTH Griffin-Lim and pretrained Neural SpeechT5 HiFi-GAN 16 kHz .wav clips!
+
+experiment:
+  phase: "phase6l_unified_latent_t5"
+  run_name: "unified_aetherloop_latent_t5_long"
+  output_root: "outputs"
+
+compute:
+  device: "auto"
+  precision: "float16"
+  compile: false
+
+logging:
+  log_every_n_steps: 100
+  plot_every_n_steps: 640
+  plot_dpi: 150
+  ema_alpha: 0.15
+
+deep_supervision:
+  schedule: "exponential"
+  decay: 0.65
+  normalize: true
+
+model:
+  d_model: 512
+  n_heads: 8
+  ffn_mult: 4
+  core_depth: 3
+  num_loops: 5              # T=5 -> 15 effective AdaLN layers with ZERO extra params!
+  dropout: 0.05
+  image_channels: 4
+  image_size: 16
+  image_patch_size: 1
+  image_num_classes: 102
+  use_vision_prior: false
+  image_clamp_range: 6.0
+  mel_size: 64
+  audio_patch_size: 4
+  audio_num_classes: 50
+  use_hpss_anchor: true
+  hpss_kernel: 11
+  use_spatial_refine: true
+  refine_channels: 64
+  max_text_len: 128
+  class_dropout_prob: 0.15
+  injection_mode: "add"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  gradient_checkpointing: false
+
+audio:
+  sample_rate: 16000
+  duration_seconds: 1.0
+  n_fft: 512
+  hop_length: 256
+  n_mels: 64
+  n_frames: 64
+
+dataset:
+  image_source: "flowers102_latent"
+  image_cache_path: "data/latents/flowers102_128_sdvae.pt"
+  audio_source: "esc50"
+  image_val_samples: 512
+  text_seq_len: 128
+  text_train_samples: null
+  text_val_samples: 256
+  batch_size: 64
+  num_workers: 0
+
+training:
+  epochs: 16
+  steps_per_epoch: 320        # 5,120 total steps (1,280/task = 2x Phase 6L!)
+  lr: 0.0004
+  warmup_steps: 240
+  weight_decay: 0.01
+  min_lr: 0.00001
+  ema_decay: 0.997
+  use_logit_normal_t: true
+  sampler: "heun"
+  num_inference_steps: 10     # Fast Heun leveraging T=5 (S*T=50, matches T=3's S=16,T=3=48!)
+  cfg_scale: 2.5
+  export_wav: true
+  vocoder: "both"
+  text_prompt: "First Citizen:\n"
+  text_max_new_tokens: 220

@@ -371,6 +371,54 @@ MENENIUS
 
 ![Phase 6L Latent Unified Training Curves](./docs/figures/phase6l_unified_latent_curves.jpg)
 
+### 6D. Phase 6L-Long (`T=5`, 16 Epochs, 15.42M / `95.3%` Shared Core + Neural HiFi-GAN WAVs)
+
+Scaled internal loop depth from **`T=3` → `T=5` (effective depth: `3 × 5 = 15` AdaLN Transformer layers with ZERO extra parameters)** and doubled training to **16 epochs × 320 steps (`5,117` updates = `1,280` steps/task)**, fast Heun `S=10, T=5` sampling (`S×T=50`), peak VRAM **`10,269.8 MB`**, wall-clock **`2h 54m 21s`**. Exported **both Griffin-Lim and pretrained Neural SpeechT5 HiFi-GAN** 16 kHz `.wav` clips.
+
+| Task | Real Open-Source Dataset | `T=3` (8 ep, `640`/task) | **`T=5` Long (16 ep, `1,280`/task)** | Improvement |
+| :--- | :--- | :---: | :---: | :--- |
+| **`image_cls`** | **Flowers-102 (`102` cls, SD-VAE)** | `63.28%` / Loss `1.4697` | **`69.92%` / Loss `1.2248` (best)** | **+6.64 pts** (`71.3×` chance!), loop **`+77.4%`** (`t1→t5`) |
+| **`image_gen`** | **Flowers-102 (`128×128`, SD-VAE)** | `0.9766` / Color L1 `0.0214` | **Best `0.9291` (ep 15), Color L1 `0.0081`**, Seam **`1.0000`** | Beats P3F `12.45M` ep 15 (`0.9348`)! |
+| **`audio_gen`** | **ESC-50 (`50` cls, HPSS + HiFi-GAN)** | `0.1305` / SC `0.1919` / L1 `0.0970` | **Best `0.1165` (ep 14), SC `0.1854`, Mel L1 `0.0894`** | Smashes P4 dedicated `ESC-50` (`0.1409`)! |
+| **`text_gen`** | **TinyShakespeare (full 1.1 MB)** | `1.6538` / BPC `2.3859` | **`1.4153` / BPC `2.0418`** | **`-0.344 BPC`**, loop **`+21.3%`** (`t1→t5`) |
+| **Combined** | **4-task mean val loss** | `1.0576` | **Best `0.9250`** (ep 15; `0.9354` ep 16) | **`-12.5%` combined real val loss** |
+
+**Verbatim Generated Text Sample (Phase 6L-Long, `T=5`, Epoch 16):**
+```text
+First Citizen:
+Where is the messat things of this false.
+
+CLARENCE:
+A charged while not long my tongue to be
+The chance of strange, to this world, sit up
+The moon of her and with death begun.
+Thou kill'd not, like an old for the world
+```
+
+* **`T=5` Loop Proof (Zero Extra Params, Final Epoch):**
+  * `image_cls`: `t1=0.4523 → t2=0.1759 → t3=0.1229 → t4=0.1074 → t5=0.1021` (**`+77.4%`**, still dropping at `t=5`!)
+  * `text_gen`: `t1=1.6251 → t2=1.3922 → t3=1.3132 → t4=1.2858 → t5=1.2791` (**`+21.3%`**, monotonic all the way through `t=5`!)
+* **Honest Visual Verdict:** Best unified model of the entire project — sharp colorful `128×128` flowers (pink primrose center, bright orange petals, crisp white orchid silhouette, blue-violet cluster), clean rhythmic `ESC-50` bark transients on a pitch-black silence floor (`cls_0`), and remarkably coherent poetic Shakespeare (only one typo: `"messat"`). Remaining headroom: slight `4×4` audio patch texture (`seam=1.56`) and softer petals than the dedicated 80-epoch Phase 3F model (`1,280` vs `9,040` steps).
+
+![Phase 6L Scaling: T=3 vs T=5 Long](./docs/figures/phase6l_t3_vs_t5_comparison.jpg)
+
+![Phase 6L-Long T=5 Unified Real-Data Outputs (Epoch 16)](./docs/figures/phase6l_t5_long_samples.jpg)
+
+![Phase 6L-Long T=5 Per-Loop Deep Supervision Curves](./docs/figures/phase6l_t5_long_per_loop.jpg)
+
+---
+
+## Phase 7.2: Audio Vocoder Evaluation (Griffin-Lim vs. Neural SpeechT5 HiFi-GAN)
+
+Evaluated round-trip reconstruction (real `ESC-50` 64-bin log-Mel → vocoder `.wav` → re-computed log-Mel) comparing classical zero-weight **Griffin-Lim** against frozen pretrained **Neural HiFi-GAN (`microsoft/speecht5_hifigan`)** via `scripts/compare_vocoders.py`:
+
+| Vocoder | Round-Trip SC ↓ | Round-Trip Mel L1 ↓ | Latency / Clip ↓ | Qualitative Observation |
+| :--- | :---: | :---: | :---: | :--- |
+| **Griffin-Lim** (Phase 7.1) | **`0.4004`** | **`0.1763`** | **`43.5 ms`** | Slightly smoother low-end envelope; softens sharp transients |
+| **SpeechT5 HiFi-GAN** (Phase 7.2) | `0.4226` | `0.1790` | `67.8 ms` | Preserves sharper high-frequency vertical spikes & cleaner silence floor |
+
+![Phase 7.2 Vocoder Comparison: Griffin-Lim vs Neural HiFi-GAN](./docs/figures/phase7_vocoder_comparison.jpg)
+
 ---
 
 ## Real Dataset Results
@@ -390,7 +438,8 @@ This section tracks full **real-world open-source dataset** runs (each strictly 
 | **Phase 4: AudioLoop-DiT** | **ESC-50 (2,000 × 5s WAV, 50 cls)** | **~843 MB** | **Completed (FP16 + WAV)** | Best Val Loss **`0.1409`**, Loop **`+7.85%`**, `S=20,T=2` FAD `0.50` (**-37.6% faster**), 4 `.wav` exported | `python scripts/train_audio.py --config configs/phase4_esc50_real_audio.yaml --benchmark-flops` |
 | **Phase 6: Unified (Image)** | CIFAR-10 (real, 50K) | ~170 MB | **HQ Run Done (15.3M)** | Cls Acc **`53.32%`**, Gen Loss `0.2284`, Seam `1.22` (8 ep / 640 steps/task) | `python scripts/train_unified.py --config configs/phase6_unified_hq.yaml` |
 | **Phase 6: Unified (Text)** | TinyShakespeare (real, full) | ~1.1 MB | **HQ Run Done (15.3M)** | Val Loss **`1.6545`**, BPC **`2.3870`** (8 ep / 640 steps/task) | `python scripts/download_data.py --dataset tiny_shakespeare` |
-| **Phase 6L: Unified (All Real)** | **Flowers-102 SD-VAE + ESC-50 + TinyShakespeare** | **~1.5 GB total (all ≤1 GB each)** | **Done (15.42M, 95.3% shared)** | Cls **`63.28%`** (102-cls!), Img `0.977` (seam `1.00`), Aud **`0.1305`** (`.wav`), Txt BPC **`2.3859`** | `python scripts/train_unified.py --config configs/phase6l_unified_latent_real.yaml` |
+| **Phase 6L-Long (`T=5`)** | **Flowers-102 SD-VAE + ESC-50 + TinyShakespeare** | **~1.5 GB total (all ≤1 GB each)** | **Done (15.42M, 95.3% shared, 16 ep)** | Cls **`69.92%`** (102-cls!), Img **`0.929`**, Aud **`0.1165`** (GL+HiFi-GAN WAV), Txt **`2.0418 BPC`** | `python scripts/train_unified.py --config configs/phase6l_unified_latent_t5_long.yaml` |
+| **Phase 6L (`T=3`)** | **Flowers-102 SD-VAE + ESC-50 + TinyShakespeare** | **~1.5 GB total (all ≤1 GB each)** | **Done (15.42M, 95.3% shared, 8 ep)** | Cls `63.28%` (102-cls), Img `0.977` (seam `1.00`), Aud `0.1305` (`.wav`), Txt BPC `2.3859` | `python scripts/train_unified.py --config configs/phase6l_unified_latent_real.yaml` |
 | **Phase 6: Unified (Audio)** | ESC-50 (real) | ~843 MB | **Completed in Phase 6L** | Val **`0.1305`**, SC **`0.1919`**, Mel L1 **`0.0970`** + 4 playable `.wav` clips | `python scripts/train_unified.py --config configs/phase6l_unified_latent_real.yaml` |
 
 ### Next Steps for Full Real-Dataset Scaling

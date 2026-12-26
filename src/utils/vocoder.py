@@ -1,19 +1,87 @@
-"""Phase 7: Lightweight Griffin-Lim Audio Vocoder (Mel Spectrogram -> Playable WAV).
+"""Phase 7: Audio Vocoders (Griffin-Lim Baseline & Pretrained Neural HiFi-GAN).
 
 Converts normalized ``[-1, 1]`` log-Mel spectrograms produced by ``AudioLoopDiT``
-or ``UnifiedAetherLoop`` back into time-domain 16 kHz PCM ``.wav`` files using
-``torchaudio.transforms.InverseMelScale`` + ``GriffinLim`` (zero extra trained
-weights required).
+or ``UnifiedAetherLoop`` back into playable 16 kHz PCM ``.wav`` files using either:
+  - **Griffin-Lim** (Phase 7.1): zero-weight classical STFT inversion baseline.
+  - **SpeechT5 HiFi-GAN** (Phase 7.2): lightweight (~51 MB) pretrained neural
+    HiFi-GAN vocoder (``microsoft/speecht5_hifigan``) built into ``transformers``.
 """
 
 from __future__ import annotations
 
+import math
 import wave
 from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
+
+
+class HiFiGANVocoder(nn.Module):
+    """Frozen pretrained 16 kHz neural HiFi-GAN vocoder (``microsoft/speecht5_hifigan``).
+
+    Accepts AetherLoop normalized natural-log Mel spectrograms ``[F, T]`` or
+    ``[1, F, T]`` in ``[-1, 1]``, adapts them to 80-bin ``log10`` Mel frames
+    ``[1, T, 80]``, and synthesizes peak-normalized mono 16 kHz waveforms ``[num_samples]``.
+    """
+
+    def __init__(
+        self,
+        model_name: str = "microsoft/speecht5_hifigan",
+        target_mels: int = 80,
+        vocoder_override: nn.Module | None = None,
+    ) -> None:
+        super().__init__()
+        self.model_name = model_name
+        self.target_mels = int(target_mels)
+
+        if vocoder_override is not None:
+            self.vocoder: nn.Module = vocoder_override
+        else:
+            from transformers import SpeechT5HifiGan
+
+            self.vocoder = SpeechT5HifiGan.from_pretrained(model_name)
+
+        self.eval()
+        for param in self.vocoder.parameters():
+            param.requires_grad = False
+
+    def train(self, mode: bool = True) -> HiFiGANVocoder:
+        super().train(False)
+        return self
+
+    @torch.no_grad()
+    def mel_m11_to_waveform(self, mel_m11: torch.Tensor) -> torch.Tensor:
+        """Convert normalized log-Mel ``[1, F, T]`` or ``[F, T]`` -> mono waveform ``[N]``."""
+        from src.data.audio_dataset import denormalize_log_mel
+
+        spec = mel_m11.detach().float()
+        if spec.ndim == 3:
+            spec = spec.squeeze(0)
+        if spec.ndim != 2:
+            raise ValueError(f"Expected 2D [F, T] or 3D [1, F, T] spectrogram, got {tuple(mel_m11.shape)}.")
+
+        # Natural-log Mel -> base-10 log Mel expected by SpeechT5 HiFi-GAN
+        log_mel_ln = denormalize_log_mel(spec)
+        log_mel_10 = (log_mel_ln / math.log(10.0)).clamp(min=-6.0, max=2.5)
+
+        if log_mel_10.shape[0] != self.target_mels:
+            log_mel_10 = F.interpolate(
+                log_mel_10.unsqueeze(0).unsqueeze(0),
+                size=(self.target_mels, log_mel_10.shape[1]),
+                mode="bilinear",
+                align_corners=False,
+            ).squeeze(0).squeeze(0)
+
+        first_param = next(self.vocoder.parameters(), None)
+        device = first_param.device if first_param is not None else log_mel_10.device
+        # SpeechT5HifiGan expects [B, T, 80]
+        inp = log_mel_10.T.unsqueeze(0).to(device=device, dtype=torch.float32)
+        wav = self.vocoder(inp).squeeze(0).float().cpu()
+        peak = wav.abs().max().clamp(min=1e-6)
+        return (wav / peak * 0.95).clamp(-1.0, 1.0)
 
 
 def mel_m11_to_waveform(
