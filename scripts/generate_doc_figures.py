@@ -314,6 +314,8 @@ def main() -> int:
         "phase3f_latent_flowers128/*/plots/samples/epoch_080.jpg": "phase3f_latent_flowers128_samples.jpg",
         "phase3f_latent_flowers128/*/plots/loss_curves.jpg": "phase3f_latent_flowers128_loss.jpg",
         "phase3f_latent_flowers128/*/plots/per_loop_loss.jpg": "phase3f_latent_flowers128_per_loop.jpg",
+        "phase3g_latent_dit_flowers128/*/plots/samples/epoch_020.jpg": "phase3g_latent_dit_flowers128_samples.jpg",
+        "phase3g_latent_dit_flowers128/*/plots/per_loop_loss.jpg": "phase3g_latent_dit_flowers128_per_loop.jpg",
         "phase4_audio_esc50/*/plots/samples/epoch_*.jpg": "phase4_esc50_samples.jpg",
         "phase4_audio_esc50/*/plots/flops_matched_benchmark.jpg": "phase4_esc50_flops_benchmark.jpg",
         "phase6_unified/*/plots/samples/epoch_*.jpg": "unified_aetherloop_smoke_samples.jpg",
@@ -427,6 +429,43 @@ def main() -> int:
     fig.savefig(fl_cmp, format="jpeg", dpi=180, bbox_inches="tight", facecolor="white")
     plt.close(fig)
     generated.append(fl_cmp)
+
+    # Build Phase 3G S*T=32 Matched-FLOPs DINOv2-FID Proof Chart
+    dit_flops_path = DOCS_FIG_DIR / "phase3g_latent_dit_flops_benchmark.jpg"
+    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.1))
+    fig.patch.set_facecolor("white")
+
+    cfg_lbls = ["S=32, T=1\n(32 passes)", "S=16, T=2\n(32 passes)", "S=8, T=4\n(32 passes)", "S=32, T=4\n(128 passes)"]
+    fids = [1.0857, 1.0019, 0.9705, 0.9708]
+    lats_s = [26.60, 25.15, 23.91, 100.81]
+    cols = ["#94a3b8", "#3b82f6", "#16a34a", "#cbd5e1"]
+
+    ax = axes[0]
+    b1 = ax.bar(cfg_lbls, fids, color=cols, width=0.58, edgecolor="#1e293b", lw=0.8)
+    ax.set_ylabel("DINOv2-FID (N=128, lower is better)", fontweight="bold")
+    ax.set_title("Matched-FLOPs DINOv2-FID ↓ (S×T=32 vs. 128)", fontweight="bold")
+    ax.set_ylim(0.85, 1.16)
+    ax.grid(True, axis="y", linestyle="--", alpha=0.35)
+    for b in b1:
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 0.008, f"{b.get_height():.4f}",
+                ha="center", va="bottom", fontweight="bold", fontsize=8.8)
+
+    ax = axes[1]
+    b2 = ax.bar(cfg_lbls, lats_s, color=cols, width=0.58, edgecolor="#1e293b", lw=0.8)
+    ax.set_ylabel("Wall-Clock Latency for 128 Images (s)", fontweight="bold")
+    ax.set_title("Sampling Latency ↓ (4.2× Faster Than 32×4)", fontweight="bold")
+    ax.set_ylim(0, 120)
+    ax.grid(True, axis="y", linestyle="--", alpha=0.35)
+    for b in b2:
+        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + 2.2, f"{b.get_height():.1f}s",
+                ha="center", va="bottom", fontweight="bold", fontsize=8.8)
+
+    fig.suptitle("Phase 3G Latent Looped-DiT (5.86M, 128px): Internal Loops Beat Pure ODE Steps at Matched FLOPs",
+                 fontsize=11.6, fontweight="bold", color="#0f172a")
+    fig.tight_layout(rect=(0, 0, 1, 0.92))
+    fig.savefig(dit_flops_path, format="jpeg", dpi=180, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    generated.append(dit_flops_path)
 
     print("\n=== Documentation Figures Saved ===")
     for p in generated:

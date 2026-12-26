@@ -98,3 +98,31 @@ def test_latent_iterative_unet_cpu_cuda_parity() -> None:
         o_cpu = cpu_m(z, t, y).final_velocity
         o_gpu = cuda_m(z.cuda(), t.cuda(), y.cuda()).final_velocity.cpu()
     assert torch.allclose(o_cpu, o_gpu, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("num_loops", [1, 2, 4])
+def test_latent_image_loop_dit_shape_and_range(num_loops: int) -> None:
+    from src.models import ImageLoopDiT
+
+    model = ImageLoopDiT(
+        in_channels=4,
+        image_size=16,
+        patch_size=2,
+        d_model=64,
+        n_heads=4,
+        core_depth=1,
+        default_num_loops=num_loops,
+        num_classes=10,
+        clamp_range=6.0,
+    ).eval()
+    noise = torch.full((2, 4, 16, 16), 2.5)
+    y = torch.tensor([0, 3], dtype=torch.long)
+    out = model(noise, torch.tensor([0.2, 0.8]), y, return_all_outputs=True)
+    assert out.final_velocity.shape == (2, 4, 16, 16)
+    assert len(out.loop_velocities) == num_loops
+    samples, progs = model.sample_with_loop_progression(
+        y, num_steps=2, cfg_scale=1.5, sampler="euler", noise=noise
+    )
+    assert samples.abs().max().item() > 1.2
+    assert len(progs) == num_loops
+    assert torch.isfinite(samples).all()

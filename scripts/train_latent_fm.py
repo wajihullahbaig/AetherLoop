@@ -35,7 +35,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from src.core import DeepSupervisionLoss  # noqa: E402
 from src.data import compute_color_channel_stats, denormalize_rgb  # noqa: E402
-from src.models import IterativeUNetFM, compute_flow_matching_targets  # noqa: E402
+from src.models import ImageLoopDiT, IterativeUNetFM, compute_flow_matching_targets  # noqa: E402
 from src.priors import FrozenDINOv2Teacher, SobelFilter, compute_dinov2_fid  # noqa: E402
 from src.utils import (  # noqa: E402
     ExperimentLogger,
@@ -186,7 +186,11 @@ def train_latent_fm(config: dict[str, Any]) -> dict[str, Any]:
     with torch.no_grad():
         real_edge_energy = float(sobel(real_ref_01.to(device))[:, 2].mean().item())
 
-    model = IterativeUNetFM.from_config(config).to(device)
+    arch = str(config.get("model", {}).get("arch", "iterative_unet")).strip().lower()
+    if arch == "dit":
+        model: Any = ImageLoopDiT.from_config(config).to(device)
+    else:
+        model = IterativeUNetFM.from_config(config).to(device)
     ema_model = copy.deepcopy(model).eval()
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
@@ -244,7 +248,7 @@ def train_latent_fm(config: dict[str, Any]) -> dict[str, Any]:
 
     with ExperimentLogger(run_paths, console=True) as logger:
         logger.info(
-            f"Starting Latent IterativeUNet-FM | cache={cache_path.name} ({z_train.shape[0]} train) | "
+            f"Starting Latent {arch} | cache={cache_path.name} ({z_train.shape[0]} train) | "
             f"latent={model.in_channels}x{model.image_size}x{model.image_size} | T={model.default_num_loops} | "
             f"params={num_params:,} | epochs={epochs} ({total_steps:,} steps) | device={device}"
         )
@@ -350,7 +354,7 @@ def train_latent_fm(config: dict[str, Any]) -> dict[str, Any]:
                         loop_prog_01=prog_01,
                         output_path=run_paths.samples / f"epoch_{epoch:03d}.jpg",
                         title=(
-                            f"Latent IterativeUNet-FM (SD-VAE 128px, T={model.default_num_loops}, CFG={cfg_scale}) — "
+                            f"Latent {arch} (SD-VAE 128px, T={model.default_num_loops}, CFG={cfg_scale}) — "
                             f"Epoch {epoch} | Val={val_loss:.4f} | Sharp={sharp_ratio:.2f}"
                         ),
                         dpi=int(log_cfg.get("plot_dpi", 150)),
@@ -401,9 +405,60 @@ def train_latent_fm(config: dict[str, Any]) -> dict[str, Any]:
         with torch.no_grad():
             gen_edge = float(sobel(gen_fid_01.to(device))[:, 2].mean().item())
         final_sharp = gen_edge / max(real_edge_energy, 1e-6)
+        flops_results: list[dict[str, Any]] = []
+        if bool(config.get("evaluation", {}).get("benchmark_flops", False)):
+            import json
+
+            # Match total core passes S * T = 32 across loop depths (1, 2, 4)
+            schedule = [(32, 1), (16, 2), (8, 4)]
+            logger.info("Running Latent SxT Matched-FLOPs DINOv2-FID Benchmark (S*T=32) ...")
+            for s_steps, t_loops in schedule:
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                t0_b = time.perf_counter()
+                chunks_b: list[torch.Tensor] = []
+                for i in range(0, n_fid, 32):
+                    with amp_autocast(device, precision):
+                        zb = ema_model.sample(
+                            fid_labels[i : i + 32],
+                            num_steps=s_steps,
+                            num_loops=t_loops,
+                            cfg_scale=cfg_scale,
+                            sampler=sampler,
+                            noise=fid_noise[i : i + 32],
+                        )
+                    chunks_b.append(zb.float().cpu())
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                lat_ms = (time.perf_counter() - t0_b) * 1000.0
+                imgs_b = _decode_latents(vae, torch.cat(chunks_b, dim=0), scaling_factor, device, batch_size=32)
+                fid_b = compute_dinov2_fid(
+                    teacher,
+                    real_ref_01[:n_fid] * 2.0 - 1.0,
+                    imgs_b * 2.0 - 1.0,
+                    batch_size=32,
+                )
+                with torch.no_grad():
+                    edge_b = float(sobel(imgs_b.to(device))[:, 2].mean().item())
+                row_b = {
+                    "steps": s_steps,
+                    "loops": t_loops,
+                    "dinov2_fid": fid_b,
+                    "sharpness_ratio": edge_b / max(real_edge_energy, 1e-6),
+                    "latency_ms": lat_ms,
+                }
+                flops_results.append(row_b)
+                logger.info(
+                    f"  [S={s_steps:2d}, T={t_loops}] DINOv2-FID={fid_b:.4f} | "
+                    f"Sharp={row_b['sharpness_ratio']:.4f} | latency={lat_ms:.1f} ms"
+                )
+            (run_paths.root / "flops_dinov2_fid.json").write_text(
+                json.dumps(flops_results, indent=2), encoding="utf-8"
+            )
+
         plotter.plot_all(logger.records)
         logger.info(
-            f"Finished Latent IterativeUNet-FM | best_val_loss={best_val_loss:.4f} | "
+            f"Finished Latent {arch} | best_val_loss={best_val_loss:.4f} | "
             f"DINOv2-FID(N={n_fid})={dinov2_fid:.4f} | SharpRatio={final_sharp:.4f} | "
             f"peak_vram_mb={get_peak_vram_mb(device):.1f}"
         )
@@ -412,21 +467,25 @@ def train_latent_fm(config: dict[str, Any]) -> dict[str, Any]:
         "best_val_loss": best_val_loss,
         "dinov2_fid": dinov2_fid,
         "sharpness_ratio": final_sharp,
+        "flops_results": flops_results,
         "num_params": num_params,
     }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Train Latent-Space IterativeUNet-FM on cached SD-VAE latents.")
+    parser = argparse.ArgumentParser(description="Train Latent-Space AetherLoop (IterativeUNet-FM or Looped-DiT).")
     parser.add_argument("--config", type=Path, default=REPO_ROOT / "configs" / "phase3f_latent_flowers128.yaml")
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--cfg-scale", type=float, default=None)
+    parser.add_argument("--benchmark-flops", action="store_true")
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     if args.epochs is not None:
         cfg["training"]["epochs"] = int(args.epochs)
     if args.cfg_scale is not None:
         cfg["training"]["cfg_scale"] = float(args.cfg_scale)
+    if args.benchmark_flops:
+        cfg.setdefault("evaluation", {})["benchmark_flops"] = True
     train_latent_fm(cfg)
     return 0
 

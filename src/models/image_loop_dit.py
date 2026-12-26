@@ -355,6 +355,7 @@ class ImageLoopDiT(nn.Module):
         gate_bias_init: float = 0.0,
         gradient_checkpointing: bool = False,
         check_finite: bool = False,
+        clamp_range: float | None = 1.0,
     ) -> None:
         super().__init__()
         self.in_channels = int(in_channels)
@@ -363,6 +364,7 @@ class ImageLoopDiT(nn.Module):
         self.d_model = int(d_model)
         self.num_classes = int(num_classes)
         self.default_num_loops = int(default_num_loops)
+        self.clamp_range = None if clamp_range is None else float(clamp_range)
 
         self.time_embed = TimestepEmbedder(d_model=d_model)
         self.label_embed = LabelEmbedder(
@@ -461,6 +463,7 @@ class ImageLoopDiT(nn.Module):
             gate_bias_init=float(m_cfg.get("gate_bias_init", 0.0)),
             gradient_checkpointing=bool(m_cfg.get("gradient_checkpointing", False)),
             check_finite=bool(n_cfg.get("check_finite_activations", False)),
+            clamp_range=m_cfg.get("clamp_range", 1.0),
         )
 
     def forward(
@@ -558,7 +561,9 @@ class ImageLoopDiT(nn.Module):
             else:
                 x = x + dt * v1
 
-        return x.clamp(-1.0, 1.0)
+        if self.clamp_range is not None:
+            return x.clamp(-self.clamp_range, self.clamp_range)
+        return x
 
     @torch.no_grad()
     def sample_with_loop_progression(
@@ -621,13 +626,17 @@ class ImageLoopDiT(nn.Module):
                 if capture:
                     for v_u, v_c in zip(uncond_out.loop_velocities, cond_out.loop_velocities):
                         v_k = v_u + cfg_scale * (v_c - v_u)
-                        x1_est = (x + (1.0 - t_val) * v_k).clamp(-1.0, 1.0)
+                        x1_est = x + (1.0 - t_val) * v_k
+                        if self.clamp_range is not None:
+                            x1_est = x1_est.clamp(-self.clamp_range, self.clamp_range)
                         loop_x1_estimates.append(x1_est.detach().cpu())
             else:
                 v1 = cond_out.final_velocity
                 if capture:
                     for v_k in cond_out.loop_velocities:
-                        x1_est = (x + (1.0 - t_val) * v_k).clamp(-1.0, 1.0)
+                        x1_est = x + (1.0 - t_val) * v_k
+                        if self.clamp_range is not None:
+                            x1_est = x1_est.clamp(-self.clamp_range, self.clamp_range)
                         loop_x1_estimates.append(x1_est.detach().cpu())
 
             if sampler == "heun" and step_idx < num_steps - 1:
@@ -649,4 +658,6 @@ class ImageLoopDiT(nn.Module):
             else:
                 x = x + dt * v1
 
-        return x.clamp(-1.0, 1.0), loop_x1_estimates
+        if self.clamp_range is not None:
+            return x.clamp(-self.clamp_range, self.clamp_range), loop_x1_estimates
+        return x, loop_x1_estimates

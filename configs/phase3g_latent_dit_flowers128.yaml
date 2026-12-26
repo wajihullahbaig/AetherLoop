@@ -1,0 +1,65 @@
+# Phase 3G: Latent Looped-DiT on Flowers-102 (128x128 RGB -> 16x16x4 SD-VAE Latents)
+# Uses patch_size=1 (256 latent tokens, zero patch seams) + shared LoopedBlock (T=4)
+# and benchmarks S*T=32 matched-FLOPs directly on semantic DINOv2-FID (N=128).
+_base_: base.yaml
+
+experiment:
+  phase: "phase3g_latent_dit_flowers128"
+  run_name: "latent_dit_flowers128_t4_fp16"
+
+compute:
+  device: "auto"
+  precision: "float16"
+  compile: false
+
+logging:
+  log_every_n_steps: 250
+  plot_every_n_steps: 1000
+  plot_dpi: 150
+  ema_alpha: 0.15
+
+deep_supervision:
+  schedule: "exponential"
+  decay: 0.50
+  normalize: true
+
+evaluation:
+  benchmark_flops: true
+
+dataset:
+  source: "flowers102"
+  cache_path: "data/latents/flowers102_128_sdvae.pt"
+  batch_size: 128
+
+model:
+  arch: "dit"
+  in_channels: 4
+  image_size: 16
+  patch_size: 1              # 16x16 = 256 seamless latent tokens
+  d_model: 384
+  n_heads: 6
+  ffn_mult: 4
+  core_depth: 2              # 2 AdaLN-DiT blocks looped T=4 -> 8 effective layers
+  num_loops: 4
+  num_classes: 102
+  class_dropout_prob: 0.20
+  dropout: 0.05
+  use_spatial_refine: false
+  injection_mode: "add"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  clamp_range: 6.0
+
+training:
+  epochs: 80                 # Exact same 9,040 updates as Phase 3F IterativeUNet-FM!
+  lr: 3.0e-4
+  warmup_steps: 400
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  ema_decay: 0.998
+  use_logit_normal_t: true
+  sampler: "heun"
+  num_inference_steps: 32
+  cfg_scale: 3.0
+  save_samples_every_n_epochs: 20
+  num_visual_samples: 10
