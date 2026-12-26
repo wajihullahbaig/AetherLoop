@@ -41,7 +41,7 @@ from src.data import (  # noqa: E402
     compute_color_channel_stats,
     denormalize_rgb,
 )
-from src.models import LoopedUNetFM, compute_flow_matching_targets  # noqa: E402
+from src.models import IterativeUNetFM, LoopedUNetFM, compute_flow_matching_targets  # noqa: E402
 from src.priors import SobelFilter  # noqa: E402
 from src.utils import (  # noqa: E402
     ExperimentLogger,
@@ -186,7 +186,9 @@ def train_looped_unet_fm(config: dict[str, Any]) -> dict[str, Any]:
     with torch.no_grad():
         real_edge_energy = float(sobel(real_ref_01.to(device))[:, 2].mean().item())
 
-    model = LoopedUNetFM.from_config(config).to(device)
+    arch = str(config.get("model", {}).get("arch", "looped_unet")).strip().lower()
+    model_cls: Any = IterativeUNetFM if arch == "iterative_unet" else LoopedUNetFM
+    model = model_cls.from_config(config).to(device)
     ema_model = copy.deepcopy(model).eval()
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 

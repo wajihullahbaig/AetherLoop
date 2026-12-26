@@ -62,7 +62,7 @@
       ]
     },
     {
-      "name": "Phase 3B (Recommended): LoopedUNet-FM + Time-Gated Priors (CIFAR-10)",
+      "name": "Phase 3C (Best CIFAR-10, 3.44M): IterativeUNet-FM + Feedback Priors",
       "type": "debugpy",
       "request": "launch",
       "program": "${workspaceFolder}/scripts/train_unet_fm.py",
@@ -70,7 +70,7 @@
       "console": "integratedTerminal",
       "args": [
         "--config",
-        "configs/phase3_looped_unet_cifar10.yaml"
+        "configs/phase3_iterative_unet_cifar10.yaml"
       ]
     },
     {

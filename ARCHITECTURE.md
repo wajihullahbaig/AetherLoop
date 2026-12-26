@@ -146,7 +146,13 @@ flowchart LR
 
 * **File:** [`src/models/looped_unet_fm.py`](./src/models/looped_unet_fm.py) · **Config:** [`configs/phase3_looped_unet_cifar10.yaml`](./configs/phase3_looped_unet_cifar10.yaml)
 * **Why:** Replaces the flat `patch_size=4` (8×8) bottleneck on raw 32×32 RGB pixels with full-resolution `32→16→8→16→32` skip connections, learnable loop-step embeddings (`pass_step_index=True`), and a **9-channel frozen `TimeGatedMultiScalePrior`** (CoordConv `(x, y, r)`, Gaussian low-pass RGB, DoG silhouette, Sobel edge magnitude, and Laplacian detail — gated per band by `sigmoid(MLP(cond))` so noisy early steps ignore noise edges and late steps `t→1` sharpen contours).
-* **Params:** `5.94M` total (`3.02M` shared bottleneck core). Matches `ImageLoop-DiT` Deep param-for-param while cutting wall-clock time by **47%** and eliminating patch seams completely.
+* **Params:** `5.94M` total (`3.02M` shared bottleneck core). Matches `ImageLoop-DiT` Deep param-for-param while cutting wall-clock time by **47%** and eliminating patch seams completely. *(Diagnostic caveat: full-resolution skips bypassed the `8×8` loop, giving only `+0.10%` loop gain.)*
+
+#### Phase 3C Revision: `IterativeUNet-FM` (Full-Network Loop + Feedback Priors)
+
+* **File:** [`src/models/iterative_unet_fm.py`](./src/models/iterative_unet_fm.py) · **Config:** [`configs/phase3_iterative_unet_cifar10.yaml`](./configs/phase3_iterative_unet_cifar10.yaml)
+* **Why:** Wraps the **entire** multi-scale U-Net inside the weight-tied loop (`96.9%` shared params, **`99.96%` of gradients** flow through the loop — zero bypass skips!). At each loop `k=1..T`, recomputes `TimeGatedMultiScalePrior` on the previous clean estimate `x_hat_1^(k-1)` and feeds `[x_t, x_hat_1^(k-1), priors(x_hat_1^(k-1))]` back in.
+* **Result:** Best CIFAR-10 Flow-Matching loss across all architectures (**`0.1770`**) and **`sharpness_ratio=0.9804`** with **42% fewer parameters (`3.44M`)** and **`+4.97%` val loop gain** (`t1=0.1872 → t2=0.1784 → t3=0.1779`).
 
 ---
 

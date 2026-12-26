@@ -6,6 +6,7 @@ from src.models.image_loop_dit import (
     ImageLoopDiTOutput,
     compute_flow_matching_targets,
 )
+from src.models.iterative_unet_fm import IterativeUNetFM, IterativeUNetFMOutput
 from src.models.looped_unet_fm import (
     LoopedUNetFM,
     LoopedUNetFMOutput,
@@ -46,6 +47,8 @@ __all__ = [
     "IGSLOutput",
     "ImageLoopDiT",
     "ImageLoopDiTOutput",
+    "IterativeUNetFM",
+    "IterativeUNetFMOutput",
     "LoopedUNetFM",
     "LoopedUNetFMOutput",
     "MultiScaleConvCore",
