@@ -120,8 +120,10 @@ def _save_unified_sample_panel(
     output_path: Path,
     dpi: int = 150,
     image_labels: Sequence[int] | None = None,
+    image_class_names: Sequence[str] | None = None,
     audio_labels: Sequence[int] | None = None,
     audio_class_names: Sequence[str] | None = None,
+    cls_dataset_label: str = "CIFAR-10",
 ) -> Path:
     """Export a unified multi-modal JPG panel: Images + Spectrograms + Text + Cls Acc."""
     fig = plt.figure(figsize=(14, 7.5))
@@ -129,12 +131,13 @@ def _save_unified_sample_panel(
 
     # Top row: 4 generated RGB images
     n_img = min(4, images_01.shape[0])
+    img_names = image_class_names if image_class_names is not None else CIFAR10_CLASS_NAMES
     for i in range(n_img):
         ax = fig.add_subplot(gs[0, i])
         ax.imshow(images_01[i].permute(1, 2, 0).clamp(0.0, 1.0).numpy())
         lbl_str = ""
         if image_labels is not None:
-            lbl_str = CIFAR10_CLASS_NAMES[image_labels[i] % len(CIFAR10_CLASS_NAMES)]
+            lbl_str = img_names[image_labels[i] % len(img_names)]
         ax.set_title(f"Gen Image: {lbl_str}", fontsize=9, fontweight="bold")
         ax.axis("off")
 
@@ -157,7 +160,7 @@ def _save_unified_sample_panel(
     ax_txt.axis("off")
     wrapped = "\n".join(textwrap.wrap(generated_text.replace("\n", " / "), width=54)[:10])
     card = (
-        f"Image Classification (CIFAR-10 Val Acc): {cls_acc * 100.0:.2f}%\n"
+        f"Image Classification ({cls_dataset_label} Val Acc): {cls_acc * 100.0:.2f}%\n"
         f"--------------------------------------------------\n"
         f"Generated Text Sample:\n{wrapped}"
     )
@@ -226,26 +229,71 @@ def train_unified_aetherloop(
     num_workers = int(ds_cfg.get("num_workers", 0))
     pin_memory = device.type == "cuda"
 
-    # 1. Image dataset (real CIFAR-10 or Flowers-102)
+    # 1. Image dataset (real CIFAR-10, Flowers-102 RGB, or cached SD-VAE latent Flowers-102)
     img_source = str(ds_cfg.get("image_source", "cifar10"))
     raw_img_tr = ds_cfg.get("image_train_samples", 4096)
     raw_img_va = ds_cfg.get("image_val_samples", 512)
-    img_train_ds = RGBImageGenDataset(
-        source=img_source,  # type: ignore[arg-type]
-        data_root=data_root,
-        split="train",
-        image_size=int(m_cfg.get("image_size", 32)),
-        max_samples=int(raw_img_tr) if raw_img_tr is not None else None,
-        horizontal_flip=bool(ds_cfg.get("horizontal_flip", True)),
-    )
-    img_val_ds = RGBImageGenDataset(
-        source=img_source,  # type: ignore[arg-type]
-        data_root=data_root,
-        split="val",
-        image_size=int(m_cfg.get("image_size", 32)),
-        max_samples=int(raw_img_va) if raw_img_va is not None else None,
-        horizontal_flip=False,
-    )
+    is_latent_img = img_source == "flowers102_latent"
+    latent_vae: nn.Module | None = None
+    latent_scaling = 0.18215
+    image_class_names: Sequence[str] = CIFAR10_CLASS_NAMES
+    cls_dataset_label = "CIFAR-10"
+    real_rgb_ref: torch.Tensor | None = None
+
+    if is_latent_img:
+        from diffusers import AutoencoderKL
+
+        cache_path = REPO_ROOT / str(ds_cfg.get("image_cache_path", "data/latents/flowers102_128_sdvae.pt"))
+        cache = torch.load(cache_path, map_location="cpu", weights_only=False)
+        latent_scaling = float(cache["scaling_factor"])
+        z_tr = cache["train_latents"].float()
+        y_tr = cache["train_labels"].long()
+        z_va = cache["val_latents"].float()
+        y_va = cache["val_labels"].long()
+        if raw_img_va is not None:
+            z_va = z_va[: int(raw_img_va)]
+            y_va = y_va[: int(raw_img_va)]
+        real_rgb_ref = cache["real_panel_01"].float()
+
+        class _LatentDictDS(torch.utils.data.Dataset[dict[str, torch.Tensor]]):
+            def __init__(self, z: torch.Tensor, y: torch.Tensor) -> None:
+                self.z = z
+                self.y = y
+
+            def __len__(self) -> int:
+                return int(self.z.shape[0])
+
+            def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
+                return {"image": self.z[idx], "label": self.y[idx]}
+
+        img_train_ds: Any = _LatentDictDS(z_tr, y_tr)
+        img_val_ds: Any = _LatentDictDS(z_va, y_va)
+        image_class_names = tuple(f"cls_{i}" for i in range(int(cache["num_classes"])))
+        cls_dataset_label = "Flowers-102 (SD-VAE)"
+        latent_vae = (
+            AutoencoderKL.from_pretrained(str(cache["vae_model"]), torch_dtype=torch.float16)
+            .to(device)
+            .eval()
+        )
+        for p in latent_vae.parameters():
+            p.requires_grad = False
+    else:
+        img_train_ds = RGBImageGenDataset(
+            source=img_source,  # type: ignore[arg-type]
+            data_root=data_root,
+            split="train",
+            image_size=int(m_cfg.get("image_size", 32)),
+            max_samples=int(raw_img_tr) if raw_img_tr is not None else None,
+            horizontal_flip=bool(ds_cfg.get("horizontal_flip", True)),
+        )
+        img_val_ds = RGBImageGenDataset(
+            source=img_source,  # type: ignore[arg-type]
+            data_root=data_root,
+            split="val",
+            image_size=int(m_cfg.get("image_size", 32)),
+            max_samples=int(raw_img_va) if raw_img_va is not None else None,
+            horizontal_flip=False,
+        )
 
     # 2. Audio dataset (real ESC-50 when present, or synthetic fallback)
     audio_source = str(ds_cfg.get("audio_source", "synthetic")).strip().lower()
@@ -574,12 +622,13 @@ def train_unified_aetherloop(
             mean_val_loss = 0.25 * (cls_val_loss + imggen_val_loss + audgen_val_loss + txt_val_loss)
 
             # Generate all 3 generative modalities (use EMA model when active)
-            img_vis_labels = torch.tensor([0, 1, 2, 7], dtype=torch.long, device=device) % model.image_num_classes
+            vis_img_ids = [0, 4, 6, 8] if is_latent_img else [0, 1, 2, 7]
+            img_vis_labels = torch.tensor(vis_img_ids, dtype=torch.long, device=device) % model.image_num_classes
             aud_vis_labels = torch.tensor([0, 3], dtype=torch.long, device=device) % model.audio_num_classes
             prompt_ids = tokenizer.encode(prompt_str).unsqueeze(0).to(device)
 
             with amp_autocast(device, precision):
-                gen_imgs_m11 = eval_model.sample_images(
+                gen_imgs_raw = eval_model.sample_images(
                     img_vis_labels, num_steps=num_inf_steps, cfg_scale=cfg_scale, sampler=sampler  # type: ignore[arg-type]
                 )
                 gen_mels = eval_model.sample_audio(
@@ -589,16 +638,42 @@ def train_unified_aetherloop(
                     prompt_ids, max_new_tokens=max_new_tokens, temperature=0.75, top_k=12
                 )
 
-            gen_imgs_01 = denormalize_rgb(gen_imgs_m11.float().cpu())
+            if is_latent_img and latent_vae is not None:
+                with torch.no_grad():
+                    z_dec = (gen_imgs_raw.to(device=device, dtype=torch.float16) / latent_scaling)
+                    with torch.amp.autocast("cuda", dtype=torch.float16, enabled=(device.type == "cuda")):
+                        dec_m11 = latent_vae.decode(z_dec).sample  # type: ignore[operator]
+                gen_imgs_01 = denormalize_rgb(dec_m11.float().cpu())
+                img_seam = 1.0
+                real_ref_cmp = real_rgb_ref
+            else:
+                gen_imgs_01 = denormalize_rgb(gen_imgs_raw.float().cpu())
+                img_seam = compute_patch_seam_ratio(gen_imgs_01, model.image_patch_size)
+                real_ref_cmp = real_img_sample
             gen_mels_cpu = gen_mels.float().cpu()
-            img_seam = compute_patch_seam_ratio(gen_imgs_01, model.image_patch_size)
             aud_seam = compute_patch_seam_ratio(gen_mels_cpu, model.audio_patch_size)
             generated_text = tokenizer.decode(gen_ids[0].cpu())
             color_stats = (
-                compute_color_channel_stats(gen_imgs_01, real_img_sample)
-                if real_img_sample is not None
+                compute_color_channel_stats(gen_imgs_01, real_ref_cmp)
+                if real_ref_cmp is not None
                 else {"color_mean_l1": 0.0, "color_std_l1": 0.0}
             )
+
+            # Optional Phase 7.1 Griffin-Lim .wav export for generated real audio spectrograms
+            if bool(tr_cfg.get("export_wav", False)) and (epoch == epochs or epoch == 1):
+                from src.utils.vocoder import mel_m11_to_waveform, save_waveform_wav
+
+                wav_dir = run_paths.root / "audio_samples" / f"epoch_{epoch:03d}"
+                wav_dir.mkdir(parents=True, exist_ok=True)
+                for wi in range(gen_mels_cpu.shape[0]):
+                    wav = mel_m11_to_waveform(
+                        gen_mels_cpu[wi],
+                        sample_rate=int(a_cfg["sample_rate"]),
+                        n_fft=int(a_cfg["n_fft"]),
+                        hop_length=int(a_cfg["hop_length"]),
+                        n_mels=int(a_cfg["n_mels"]),
+                    )
+                    save_waveform_wav(wav, wav_dir / f"unified_audio_{wi}.wav", sample_rate=int(a_cfg["sample_rate"]))
 
             sample_jpg = _save_unified_sample_panel(
                 images_01=gen_imgs_01,
@@ -609,8 +684,10 @@ def train_unified_aetherloop(
                 output_path=run_paths.samples / f"epoch_{epoch:03d}.jpg",
                 dpi=int(log_cfg.get("plot_dpi", 150)),
                 image_labels=img_vis_labels.cpu().tolist(),
+                image_class_names=image_class_names,
                 audio_labels=aud_vis_labels.cpu().tolist(),
                 audio_class_names=audio_class_names,
+                cls_dataset_label=cls_dataset_label,
             )
 
             final_metrics = {

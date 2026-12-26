@@ -322,6 +322,9 @@ def main() -> int:
         "phase6_unified_hq/*/plots/samples/epoch_*.jpg": "unified_aetherloop_hq_samples.jpg",
         "phase6_unified_hq/*/plots/loss_curves.jpg": "unified_hq_training_curves.jpg",
         "phase6_unified_hq/*/plots/metrics_overview.jpg": "unified_hq_metrics_overview.jpg",
+        "phase6l_unified_latent/*/plots/samples/epoch_008.jpg": "phase6l_unified_latent_samples.jpg",
+        "phase6l_unified_latent/*/plots/loss_curves.jpg": "phase6l_unified_latent_curves.jpg",
+        "phase6l_unified_latent/*/plots/metrics_overview.jpg": "phase6l_unified_latent_overview.jpg",
     }
     for pattern, dest_name in copy_map.items():
         src = _latest_file(pattern)

@@ -188,6 +188,7 @@ class UnifiedAetherLoop(nn.Module):
         image_patch_size: int = 4,
         image_num_classes: int = 10,
         use_vision_prior: bool = True,
+        image_clamp_range: float | None = 1.0,
         # Audio Gen
         mel_size: int = 64,
         audio_patch_size: int = 4,
@@ -213,6 +214,7 @@ class UnifiedAetherLoop(nn.Module):
         self.image_channels = int(image_channels)
         self.image_size = int(image_size)
         self.image_num_classes = int(image_num_classes)
+        self.image_clamp_range = None if image_clamp_range is None else float(image_clamp_range)
         self.mel_size = int(mel_size)
         self.audio_num_classes = int(audio_num_classes)
         self.vocab_size = int(vocab_size)
@@ -397,6 +399,7 @@ class UnifiedAetherLoop(nn.Module):
             image_patch_size=int(m_cfg.get("image_patch_size", 4)),
             image_num_classes=int(m_cfg.get("image_num_classes", 10)),
             use_vision_prior=bool(m_cfg.get("use_vision_prior", True)),
+            image_clamp_range=m_cfg.get("image_clamp_range", 1.0),
             mel_size=int(m_cfg.get("mel_size", 64)),
             audio_patch_size=int(m_cfg.get("audio_patch_size", 4)),
             audio_num_classes=int(
@@ -600,7 +603,9 @@ class UnifiedAetherLoop(nn.Module):
                 x = x + 0.5 * dt * (v1 + v2)
             else:
                 x = x + dt * v1
-        return x.clamp(-1.0, 1.0)
+        if self.image_clamp_range is not None:
+            return x.clamp(-self.image_clamp_range, self.image_clamp_range)
+        return x
 
     @torch.no_grad()
     def sample_audio(
