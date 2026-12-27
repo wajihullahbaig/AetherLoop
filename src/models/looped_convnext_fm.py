@@ -34,6 +34,7 @@ class LoopedConvNeXtFMOutput:
 
     final_velocity: torch.Tensor          # [B, C, H, W]
     loop_velocities: list[torch.Tensor]   # [v_1, ..., v_T]
+    steps_executed: int = 0
 
 
 class _StageAwarePrelude(nn.Module):
@@ -302,6 +303,8 @@ class LoopedConvNeXtFM(nn.Module):
         *,
         priors: torch.Tensor | None = None,
         num_loops: int | None = None,
+        halt_threshold: float | None = None,
+        min_loops: int = 1,
         return_all_outputs: bool = True,
         force_drop_mask: torch.Tensor | None = None,
     ) -> LoopedConvNeXtFMOutput:
@@ -319,6 +322,8 @@ class LoopedConvNeXtFM(nn.Module):
         looped = self.loop_engine(
             h0,
             num_loops=num_loops,
+            halt_threshold=halt_threshold,
+            min_loops=min_loops,
             anchor=anchor,
             return_all_outputs=False,
             return_hidden_states=return_all_outputs,
@@ -335,6 +340,7 @@ class LoopedConvNeXtFM(nn.Module):
         return LoopedConvNeXtFMOutput(
             final_velocity=loop_vels[-1],
             loop_velocities=loop_vels,
+            steps_executed=looped.steps_executed,
         )
 
     @torch.no_grad()
@@ -402,6 +408,100 @@ class LoopedConvNeXtFM(nn.Module):
         if self.clamp_range is not None:
             return x.clamp(-self.clamp_range, self.clamp_range)
         return x
+
+    @torch.no_grad()
+    def sample_adaptive(
+        self,
+        labels: torch.Tensor,
+        *,
+        num_steps: int = 32,
+        max_loops: int = 4,
+        min_loops: int = 1,
+        halt_threshold: float = 0.05,
+        cfg_scale: float = 3.0,
+        sampler: str = "heun",
+        priors: torch.Tensor | None = None,
+        noise: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, Any]]:
+        """Sample with dynamic convergence-based early-exit halting across ODE steps."""
+        if num_steps < 1:
+            raise ValueError(f"num_steps must be >= 1, got {num_steps}.")
+
+        b = labels.shape[0]
+        device = labels.device
+        x = (
+            torch.randn((b, self.in_channels, self.image_size, self.image_size), device=device)
+            if noise is None
+            else noise.clone().to(device)
+        )
+        dt = 1.0 / float(num_steps)
+        null_labels = torch.full_like(labels, fill_value=self.label_embed.null_class_id)
+        use_cfg = cfg_scale > 1.0
+        total_passes = 0
+        total_calls = 0
+        loop_profile: list[float] = []
+
+        def _guided_v(state: torch.Tensor, t_val: float) -> tuple[torch.Tensor, float]:
+            nonlocal total_passes, total_calls
+            t_tensor = torch.full((b,), fill_value=t_val, device=device, dtype=torch.float32)
+            out_c = self.forward(
+                state,
+                t_tensor,
+                labels,
+                priors=priors,
+                num_loops=max_loops,
+                halt_threshold=halt_threshold,
+                min_loops=min_loops,
+                return_all_outputs=False,
+            )
+            passes = out_c.steps_executed
+            calls = 1
+            if use_cfg:
+                out_u = self.forward(
+                    state,
+                    t_tensor,
+                    null_labels,
+                    priors=priors,
+                    num_loops=max_loops,
+                    halt_threshold=halt_threshold,
+                    min_loops=min_loops,
+                    return_all_outputs=False,
+                )
+                vel = out_u.final_velocity + cfg_scale * (out_c.final_velocity - out_u.final_velocity)
+                passes += out_u.steps_executed
+                calls += 1
+            else:
+                vel = out_c.final_velocity
+            total_passes += passes
+            total_calls += calls
+            return vel, float(passes) / float(calls)
+
+        for step_idx in range(num_steps):
+            t_val = float(step_idx) / float(num_steps)
+            v1, p1 = _guided_v(x, t_val)
+            if sampler == "heun" and step_idx < num_steps - 1:
+                x_pred = x + dt * v1
+                v2, p2 = _guided_v(x_pred, min(1.0, t_val + dt))
+                x = x + 0.5 * dt * (v1 + v2)
+                loop_profile.append(0.5 * (p1 + p2))
+            else:
+                x = x + dt * v1
+                loop_profile.append(p1)
+
+        if self.clamp_range is not None:
+            x = x.clamp(-self.clamp_range, self.clamp_range)
+        mean_loops = float(total_passes) / float(max(total_calls, 1))
+        savings_pct = (1.0 - mean_loops / float(max(max_loops, 1))) * 100.0
+        stats: dict[str, Any] = {
+            "mean_loops": mean_loops,
+            "total_core_passes": total_passes,
+            "total_nfe_calls": total_calls,
+            "max_loops": max_loops,
+            "halt_threshold": halt_threshold,
+            "savings_pct": savings_pct,
+            "loop_profile": loop_profile,
+        }
+        return x, stats
 
     @torch.no_grad()
     def sample_with_loop_progression(
@@ -534,6 +634,7 @@ class LoopedConvNeXt1DFMOutput:
 
     final_velocity: torch.Tensor          # [B, C, L]
     loop_velocities: list[torch.Tensor]   # [v_1, ..., v_T]
+    steps_executed: int = 0
 
 
 class LoopedConvNeXt1DFM(nn.Module):
@@ -665,6 +766,8 @@ class LoopedConvNeXt1DFM(nn.Module):
         labels: torch.Tensor,
         *,
         num_loops: int | None = None,
+        halt_threshold: float | None = None,
+        min_loops: int = 1,
         return_all_outputs: bool = True,
         force_drop_mask: torch.Tensor | None = None,
     ) -> LoopedConvNeXt1DFMOutput:
@@ -681,6 +784,8 @@ class LoopedConvNeXt1DFM(nn.Module):
         looped = self.loop_engine(
             h0,
             num_loops=num_loops,
+            halt_threshold=halt_threshold,
+            min_loops=min_loops,
             return_all_outputs=False,
             return_hidden_states=return_all_outputs,
             core_kwargs={"cond": cond, "grid_shape": None, "causal": False},
@@ -690,6 +795,7 @@ class LoopedConvNeXt1DFM(nn.Module):
         return LoopedConvNeXt1DFMOutput(
             final_velocity=loop_vels[-1],
             loop_velocities=loop_vels,
+            steps_executed=looped.steps_executed,
         )
 
     @torch.no_grad()
@@ -739,6 +845,100 @@ class LoopedConvNeXt1DFM(nn.Module):
         if self.clamp_range is not None:
             return x.clamp(-self.clamp_range, self.clamp_range)
         return x
+
+    @torch.no_grad()
+    def sample_adaptive(
+        self,
+        labels: torch.Tensor,
+        *,
+        num_steps: int = 32,
+        max_loops: int = 4,
+        min_loops: int = 1,
+        halt_threshold: float = 0.05,
+        cfg_scale: float = 3.0,
+        sampler: str = "heun",
+        priors: torch.Tensor | None = None,
+        noise: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, dict[str, Any]]:
+        """Sample with dynamic convergence-based early-exit halting across ODE steps."""
+        if num_steps < 1:
+            raise ValueError(f"num_steps must be >= 1, got {num_steps}.")
+
+        b = labels.shape[0]
+        device = labels.device
+        x = (
+            torch.randn((b, self.in_channels, self.image_size, self.image_size), device=device)
+            if noise is None
+            else noise.clone().to(device)
+        )
+        dt = 1.0 / float(num_steps)
+        null_labels = torch.full_like(labels, fill_value=self.label_embed.null_class_id)
+        use_cfg = cfg_scale > 1.0
+        total_passes = 0
+        total_calls = 0
+        loop_profile: list[float] = []
+
+        def _guided_v(state: torch.Tensor, t_val: float) -> tuple[torch.Tensor, float]:
+            nonlocal total_passes, total_calls
+            t_tensor = torch.full((b,), fill_value=t_val, device=device, dtype=torch.float32)
+            out_c = self.forward(
+                state,
+                t_tensor,
+                labels,
+                priors=priors,
+                num_loops=max_loops,
+                halt_threshold=halt_threshold,
+                min_loops=min_loops,
+                return_all_outputs=False,
+            )
+            passes = out_c.steps_executed
+            calls = 1
+            if use_cfg:
+                out_u = self.forward(
+                    state,
+                    t_tensor,
+                    null_labels,
+                    priors=priors,
+                    num_loops=max_loops,
+                    halt_threshold=halt_threshold,
+                    min_loops=min_loops,
+                    return_all_outputs=False,
+                )
+                vel = out_u.final_velocity + cfg_scale * (out_c.final_velocity - out_u.final_velocity)
+                passes += out_u.steps_executed
+                calls += 1
+            else:
+                vel = out_c.final_velocity
+            total_passes += passes
+            total_calls += calls
+            return vel, float(passes) / float(calls)
+
+        for step_idx in range(num_steps):
+            t_val = float(step_idx) / float(num_steps)
+            v1, p1 = _guided_v(x, t_val)
+            if sampler == "heun" and step_idx < num_steps - 1:
+                x_pred = x + dt * v1
+                v2, p2 = _guided_v(x_pred, min(1.0, t_val + dt))
+                x = x + 0.5 * dt * (v1 + v2)
+                loop_profile.append(0.5 * (p1 + p2))
+            else:
+                x = x + dt * v1
+                loop_profile.append(p1)
+
+        if self.clamp_range is not None:
+            x = x.clamp(-self.clamp_range, self.clamp_range)
+        mean_loops = float(total_passes) / float(max(total_calls, 1))
+        savings_pct = (1.0 - mean_loops / float(max(max_loops, 1))) * 100.0
+        stats: dict[str, Any] = {
+            "mean_loops": mean_loops,
+            "total_core_passes": total_passes,
+            "total_nfe_calls": total_calls,
+            "max_loops": max_loops,
+            "halt_threshold": halt_threshold,
+            "savings_pct": savings_pct,
+            "loop_profile": loop_profile,
+        }
+        return x, stats
 
     @torch.no_grad()
     def sample_with_loop_progression(

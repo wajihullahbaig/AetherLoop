@@ -10,6 +10,7 @@ import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint as grad_checkpoint
 
+from src.core.halting import compute_state_delta_ratio
 from src.utils.numerics import assert_finite
 
 InjectionMode = Literal["none", "add", "concat", "gated_add"]
@@ -196,6 +197,7 @@ class LoopedOutput:
     final_output: torch.Tensor
     loop_outputs: list[torch.Tensor]
     hidden_states: list[torch.Tensor]
+    steps_executed: int = 0
 
 
 class LoopedBlock(nn.Module):
@@ -297,6 +299,8 @@ class LoopedBlock(nn.Module):
         *,
         num_loops: int | None = None,
         bptt_steps: int | None = None,
+        halt_threshold: float | None = None,
+        min_loops: int = 1,
         anchor: torch.Tensor | None = None,
         anchor_fn: Callable[[torch.Tensor, int], torch.Tensor] | None = None,
         return_all_outputs: bool = False,
@@ -364,8 +368,13 @@ class LoopedBlock(nn.Module):
         hidden_states: list[torch.Tensor] = []
 
         use_ckpt = self.gradient_checkpointing and self.training and torch.is_grad_enabled()
+        use_halting = (not self.training) and (halt_threshold is not None)
+        min_halt_step = max(1, int(min_loops))
+        executed = 0
 
         for step_idx in range(1, steps + 1):
+            executed = step_idx
+            h_before = h if use_halting else None
             in_no_grad = use_truncated_bptt and step_idx < grad_start_step
             if use_truncated_bptt and step_idx == grad_start_step:
                 # Detach recurrent boundary so backward stops strictly at k steps,
@@ -437,6 +446,11 @@ class LoopedBlock(nn.Module):
                     assert_finite(step_out, name=f"loop_output_t{step_idx}")
                 loop_outputs.append(step_out)
 
+            if use_halting and step_idx >= min_halt_step and h_before is not None:
+                rel_delta = float(compute_state_delta_ratio(h_before, h).mean().item())
+                if rel_delta < float(halt_threshold):  # type: ignore[arg-type]
+                    break
+
         if return_all_outputs:
             final_output = loop_outputs[-1]
         else:
@@ -449,4 +463,5 @@ class LoopedBlock(nn.Module):
             final_output=final_output,
             loop_outputs=loop_outputs,
             hidden_states=hidden_states,
+            steps_executed=executed,
         )
