@@ -1,0 +1,95 @@
+# Phase 6M: Unified Multi-Modal AetherLoop with Shared ConvNeXt V2 + GRN Core (arXiv:2612.37755)
+# Single weight-tied LoopedBlock across 4 real open-source tasks:
+#   1. image_cls: Flowers-102 classification on cached 16x16x4 SD-VAE latents (102 classes)
+#   2. image_gen: Flowers-102 128x128 RGB generation via Flow-Matching in SD-VAE latent space
+#   3. audio_gen: Real ESC-50 environmental audio (50 classes, HPSS-anchored + WAV export)
+#   4. text_gen:  Full TinyShakespeare (1.1 MB char-level causal LM via causal 1D DW-Conv + GRN)
+
+experiment:
+  phase: "phase6m_unified_convnext_latent"
+  run_name: "unified_aetherloop_convnext_latent"
+  output_root: "outputs"
+
+compute:
+  device: "auto"
+  precision: "float16"
+  compile: false
+
+logging:
+  log_every_n_steps: 80
+  plot_every_n_steps: 400
+  plot_dpi: 150
+  ema_alpha: 0.15
+
+deep_supervision:
+  schedule: "exponential"
+  decay: 0.65
+  normalize: true
+
+model:
+  core_type: "convnext"
+  conv_kernel_size: 7
+  d_model: 512
+  n_heads: 8
+  ffn_mult: 4
+  core_depth: 4
+  num_loops: 4              # Effective depth: 4 * 4 = 16 AdaLN-ConvNeXtV2 blocks
+  max_loops: 16
+  dropout: 0.05
+  # Vision / Image Gen in frozen SD-VAE latent space (16x16x4 -> 256 seamless tokens)
+  image_channels: 4
+  image_size: 16
+  image_patch_size: 1
+  image_num_classes: 102
+  use_vision_prior: false
+  image_clamp_range: 6.0
+  # Real ESC-50 Audio Gen (64x64 log-Mel + HPSS anchor)
+  mel_size: 64
+  audio_patch_size: 4
+  audio_num_classes: 50
+  use_hpss_anchor: true
+  hpss_kernel: 11
+  use_spatial_refine: true
+  refine_channels: 64
+  # Full TinyShakespeare Text Gen
+  max_text_len: 128
+  class_dropout_prob: 0.15
+  injection_mode: "add"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  gradient_checkpointing: false
+
+audio:
+  sample_rate: 16000
+  duration_seconds: 1.0
+  n_fft: 512
+  hop_length: 256
+  n_mels: 64
+  n_frames: 64
+
+dataset:
+  image_source: "flowers102_latent"
+  image_cache_path: "data/latents/flowers102_128_sdvae.pt"
+  audio_source: "esc50"
+  image_val_samples: 512
+  text_seq_len: 128
+  text_train_samples: null
+  text_val_samples: 256
+  batch_size: 64
+  num_workers: 0
+
+training:
+  epochs: 8
+  steps_per_epoch: 320
+  lr: 0.0004
+  warmup_steps: 160
+  weight_decay: 0.01
+  min_lr: 0.00001
+  ema_decay: 0.996
+  use_logit_normal_t: true
+  sampler: "heun"
+  num_inference_steps: 16
+  cfg_scale: 2.5
+  export_wav: true
+  text_prompt: "First Citizen:\n"
+  text_max_new_tokens: 220

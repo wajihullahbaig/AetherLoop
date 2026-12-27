@@ -232,10 +232,21 @@ class LoopedBlock(nn.Module):
         pass_step_index: bool = False,
         gradient_checkpointing: bool = False,
         check_finite: bool = False,
+        bptt_steps: int | None = None,
+        train_loop_range: tuple[int, int] | None = None,
     ) -> None:
         super().__init__()
         if default_num_loops < 1:
             raise ValueError(f"default_num_loops must be >= 1, got {default_num_loops}.")
+        if bptt_steps is not None and int(bptt_steps) < 1:
+            raise ValueError(f"bptt_steps must be >= 1 or None, got {bptt_steps}.")
+        if train_loop_range is not None:
+            lo, hi = int(train_loop_range[0]), int(train_loop_range[1])
+            if lo < 1 or hi < lo:
+                raise ValueError(
+                    f"train_loop_range must satisfy 1 <= lo <= hi, got {train_loop_range}."
+                )
+            train_loop_range = (lo, hi)
 
         self.prelude = prelude
         self.core = core
@@ -247,6 +258,8 @@ class LoopedBlock(nn.Module):
         self.pass_step_index = pass_step_index
         self.gradient_checkpointing = gradient_checkpointing
         self.check_finite = check_finite
+        self.bptt_steps: int | None = None if bptt_steps is None else int(bptt_steps)
+        self.train_loop_range: tuple[int, int] | None = train_loop_range
 
         self.injector = InputInjector(
             hidden_dim=hidden_dim,
@@ -283,6 +296,7 @@ class LoopedBlock(nn.Module):
         x: torch.Tensor,
         *,
         num_loops: int | None = None,
+        bptt_steps: int | None = None,
         anchor: torch.Tensor | None = None,
         anchor_fn: Callable[[torch.Tensor, int], torch.Tensor] | None = None,
         return_all_outputs: bool = False,
@@ -291,9 +305,19 @@ class LoopedBlock(nn.Module):
     ) -> LoopedOutput:
         """Run ``Prelude -> Core (x T) -> Coda``.
 
+        Supports:
+          - **Randomized training loop depth** via ``train_loop_range=(lo, hi)``
+            when ``self.training`` and ``num_loops is None``.
+          - **Truncated BPTT** via ``bptt_steps=k``: runs the first ``T - k`` steps
+            under ``torch.no_grad()`` and backpropagates only through the final ``k``
+            steps (keeping activation VRAM constant ``O(k)`` while still updating
+            ``prelude`` via ``h_0`` re-injection).
+
         Args:
             x: Input tensor passed to ``prelude``.
-            num_loops: Number of recurrent passes ``T`` (defaults to ``default_num_loops``).
+            num_loops: Number of recurrent passes ``T`` (defaults to ``default_num_loops``
+                or a uniform sample from ``train_loop_range`` during training).
+            bptt_steps: Optional override for the truncated BPTT window ``k``.
             anchor: Optional static classical prior tensor injected at every step.
             anchor_fn: Optional callable ``(h_prev, step_idx) -> anchor_tensor`` for
                 dynamic re-sampling (e.g. differentiable grid warping in Phase 1/2).
@@ -309,9 +333,26 @@ class LoopedBlock(nn.Module):
         if anchor is not None and anchor_fn is not None:
             raise ValueError("Specify at most one of 'anchor' or 'anchor_fn', not both.")
 
-        steps = self.default_num_loops if num_loops is None else int(num_loops)
+        if num_loops is not None:
+            steps = int(num_loops)
+        elif self.training and self.train_loop_range is not None:
+            lo, hi = self.train_loop_range
+            steps = int(torch.randint(lo, hi + 1, (1,)).item())
+        else:
+            steps = self.default_num_loops
         if steps < 1:
             raise ValueError(f"num_loops must be >= 1, got {steps}.")
+
+        eff_bptt = self.bptt_steps if bptt_steps is None else int(bptt_steps)
+        if eff_bptt is not None and eff_bptt < 1:
+            raise ValueError(f"bptt_steps must be >= 1 or None, got {eff_bptt}.")
+        use_truncated_bptt = (
+            self.training
+            and torch.is_grad_enabled()
+            and eff_bptt is not None
+            and 0 < eff_bptt < steps
+        )
+        grad_start_step = (steps - eff_bptt + 1) if use_truncated_bptt else 1
 
         extra_kwargs: Mapping[str, Any] = core_kwargs or {}
         h_0: torch.Tensor = self.prelude(x)
@@ -325,8 +366,39 @@ class LoopedBlock(nn.Module):
         use_ckpt = self.gradient_checkpointing and self.training and torch.is_grad_enabled()
 
         for step_idx in range(1, steps + 1):
+            in_no_grad = use_truncated_bptt and step_idx < grad_start_step
+            if use_truncated_bptt and step_idx == grad_start_step:
+                # Detach recurrent boundary so backward stops strictly at k steps,
+                # and clear AMP autocast weight cache so casts created inside the
+                # no_grad prefix (requires_grad=False) are never reused in grad steps!
+                h = h.detach()
+                torch.clear_autocast_cache()
+
+            if in_no_grad:
+                with torch.no_grad():
+                    if anchor_fn is not None:
+                        step_anchor: torch.Tensor | None = anchor_fn(h, step_idx)
+                    elif anchor is not None:
+                        step_anchor = anchor
+                    elif self.inject_prelude:
+                        step_anchor = h_0
+                    else:
+                        step_anchor = None
+
+                    h = self._run_core_step(h, step_anchor, step_idx, extra_kwargs)
+                    if self.check_finite:
+                        assert_finite(h, name=f"loop_state_t{step_idx}")
+                    if return_hidden_states:
+                        hidden_states.append(h)
+                    if return_all_outputs:
+                        step_out = self.coda(h)
+                        if self.check_finite:
+                            assert_finite(step_out, name=f"loop_output_t{step_idx}")
+                        loop_outputs.append(step_out)
+                continue
+
             if anchor_fn is not None:
-                step_anchor: torch.Tensor | None = anchor_fn(h, step_idx)
+                step_anchor = anchor_fn(h, step_idx)
             elif anchor is not None:
                 step_anchor = anchor
             elif self.inject_prelude:

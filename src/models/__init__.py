@@ -7,6 +7,17 @@ from src.models.image_loop_dit import (
     compute_flow_matching_targets,
 )
 from src.models.iterative_unet_fm import IterativeUNetFM, IterativeUNetFMOutput
+from src.models.looped_convnext_fm import (
+    LoopedConvNeXt1DFM,
+    LoopedConvNeXt1DFMOutput,
+    LoopedConvNeXtFM,
+    LoopedConvNeXtFMOutput,
+)
+from src.models.looped_seq2seq import (
+    LoopedSeq2SeqOutput,
+    LoopedT5Seq2Seq,
+    ModalityPrefixProjector,
+)
 from src.models.looped_unet_fm import (
     LoopedUNetFM,
     LoopedUNetFMOutput,
@@ -49,7 +60,14 @@ __all__ = [
     "ImageLoopDiTOutput",
     "IterativeUNetFM",
     "IterativeUNetFMOutput",
+    "LoopedConvNeXt1DFM",
+    "LoopedConvNeXt1DFMOutput",
+    "LoopedConvNeXtFM",
+    "LoopedConvNeXtFMOutput",
+    "LoopedSeq2SeqOutput",
+    "LoopedT5Seq2Seq",
     "LoopedUNetFM",
+    "ModalityPrefixProjector",
     "LoopedUNetFMOutput",
     "MultiScaleConvCore",
     "TASK_TO_ID",

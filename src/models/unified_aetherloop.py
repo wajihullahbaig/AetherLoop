@@ -23,7 +23,7 @@ from typing import Any, Literal
 import torch
 import torch.nn as nn
 
-from src.core import LoopedBlock
+from src.core import LoopedBlock, MultiModalConvNeXtCore
 from src.core.looped_block import GateMode, InjectionMode
 from src.models.image_loop_dit import (
     LabelEmbedder,
@@ -143,7 +143,10 @@ class UnifiedLoopedCore(nn.Module):
         x: torch.Tensor,
         cond: torch.Tensor,
         causal: bool = False,
+        grid_shape: tuple[int, int] | None = None,
+        step_idx: int | None = None,
     ) -> torch.Tensor:
+        del grid_shape, step_idx  # Accepted for signature parity with MultiModalConvNeXtCore
         attn_mask: torch.Tensor | None = None
         if causal:
             seq_len = x.shape[1]
@@ -199,6 +202,10 @@ class UnifiedAetherLoop(nn.Module):
         vocab_size: int = 96,
         max_text_len: int = 128,
         # Loop engine options
+        core_type: Literal["transformer", "convnext"] = "transformer",
+        conv_kernel_size: int = 7,
+        pass_step_index: bool | None = None,
+        max_loops: int = 16,
         use_spatial_refine: bool = False,
         refine_channels: int = 64,
         class_dropout_prob: float = 0.1,
@@ -207,9 +214,21 @@ class UnifiedAetherLoop(nn.Module):
         gate_bias_init: float = 0.0,
         gradient_checkpointing: bool = False,
         check_finite: bool = False,
+        bptt_steps: int | None = None,
+        train_loop_range: tuple[int, int] | None = None,
     ) -> None:
         super().__init__()
+        if core_type not in ("transformer", "convnext"):
+            raise ValueError(
+                f"Unsupported core_type '{core_type}'. Expected 'transformer' or 'convnext'."
+            )
         self.d_model = int(d_model)
+        self.core_type: Literal["transformer", "convnext"] = core_type
+        self.conv_kernel_size = int(conv_kernel_size)
+        self.pass_step_index = (
+            (core_type == "convnext") if pass_step_index is None else bool(pass_step_index)
+        )
+        self.max_loops = int(max_loops)
         self.default_num_loops = int(default_num_loops)
         self.image_channels = int(image_channels)
         self.image_size = int(image_size)
@@ -227,13 +246,26 @@ class UnifiedAetherLoop(nn.Module):
         self.time_embed = TimestepEmbedder(d_model=d_model)
 
         # THE single shared weight-tied recurrent engine across all modalities
-        shared_core = UnifiedLoopedCore(
-            d_model=d_model,
-            n_heads=n_heads,
-            ffn_mult=ffn_mult,
-            core_depth=core_depth,
-            dropout=dropout,
-        )
+        shared_core: nn.Module
+        if self.core_type == "convnext":
+            shared_core = MultiModalConvNeXtCore(
+                d_model=d_model,
+                cond_dim=d_model,
+                ffn_mult=ffn_mult,
+                core_depth=core_depth,
+                kernel_size=self.conv_kernel_size,
+                dropout=dropout,
+                max_loops=self.max_loops,
+                enable_causal_1d=True,
+            )
+        else:
+            shared_core = UnifiedLoopedCore(
+                d_model=d_model,
+                n_heads=n_heads,
+                ffn_mult=ffn_mult,
+                core_depth=core_depth,
+                dropout=dropout,
+            )
         self.loop_engine = LoopedBlock(
             prelude=nn.Identity(),
             core=shared_core,
@@ -246,8 +278,11 @@ class UnifiedAetherLoop(nn.Module):
             inject_prelude=True,
             gate_mode=gate_mode,
             gate_bias_init=gate_bias_init,
+            pass_step_index=self.pass_step_index,
             gradient_checkpointing=gradient_checkpointing,
             check_finite=check_finite,
+            bptt_steps=bptt_steps,
+            train_loop_range=train_loop_range,
         )
 
         # --- Vision / Image adapters ---
@@ -410,6 +445,10 @@ class UnifiedAetherLoop(nn.Module):
             vocab_size=int(vocab_size if vocab_size is not None else m_cfg.get("vocab_size", 96)),
             max_text_len=int(m_cfg.get("max_text_len", 128)),
             use_spatial_refine=bool(m_cfg.get("use_spatial_refine", False)),
+            core_type=m_cfg.get("core_type", "transformer"),
+            conv_kernel_size=int(m_cfg.get("conv_kernel_size", 7)),
+            pass_step_index=m_cfg.get("pass_step_index", None),
+            max_loops=int(m_cfg.get("max_loops", 16)),
             refine_channels=int(m_cfg.get("refine_channels", 64)),
             class_dropout_prob=float(m_cfg.get("class_dropout_prob", 0.1)),
             injection_mode=m_cfg.get("injection_mode", "add"),
@@ -417,6 +456,12 @@ class UnifiedAetherLoop(nn.Module):
             gate_bias_init=float(m_cfg.get("gate_bias_init", 0.0)),
             gradient_checkpointing=bool(m_cfg.get("gradient_checkpointing", False)),
             check_finite=bool(n_cfg.get("check_finite_activations", False)),
+            bptt_steps=m_cfg.get("bptt_steps", None),
+            train_loop_range=(
+                tuple(m_cfg["train_loop_range"])
+                if m_cfg.get("train_loop_range") is not None
+                else None
+            ),
         )
 
     def forward_image_cls(
@@ -429,8 +474,14 @@ class UnifiedAetherLoop(nn.Module):
         """Classify RGB images ``[B, C, H, W] -> logits [B, num_classes]``."""
         b = images.shape[0]
         tokens = self.image_prelude(images)  # [B, N, D]
-        cls_tok = self.cls_token.expand(b, -1, -1).to(dtype=tokens.dtype)
-        seq = torch.cat([cls_tok, tokens], dim=1)  # [B, 1+N, D]
+        use_gap = self.core_type == "convnext"
+        grid_shape = (self.image_prelude.grid_size, self.image_prelude.grid_size)
+
+        if use_gap:
+            seq = tokens  # [B, H*W, D]
+        else:
+            cls_tok = self.cls_token.expand(b, -1, -1).to(dtype=tokens.dtype)
+            seq = torch.cat([cls_tok, tokens], dim=1)  # [B, 1+N, D]
 
         anchor: torch.Tensor | None = None
         if self.vision_prior is not None and self.vision_prior_embed is not None:
@@ -438,8 +489,11 @@ class UnifiedAetherLoop(nn.Module):
                 img_01 = ((images.float() + 1.0) * 0.5).clamp(0.0, 1.0)
                 priors = self.vision_prior(img_01)
             prior_toks = self.vision_prior_embed(priors.to(dtype=images.dtype))
-            cls_zero = torch.zeros((b, 1, self.d_model), device=images.device, dtype=prior_toks.dtype)
-            anchor = torch.cat([cls_zero, prior_toks], dim=1)
+            if use_gap:
+                anchor = prior_toks
+            else:
+                cls_zero = torch.zeros((b, 1, self.d_model), device=images.device, dtype=prior_toks.dtype)
+                anchor = torch.cat([cls_zero, prior_toks], dim=1)
 
         cond = self._task_cond(b, "image_cls", images.device)
         looped = self.loop_engine(
@@ -448,10 +502,13 @@ class UnifiedAetherLoop(nn.Module):
             anchor=anchor,
             return_all_outputs=False,
             return_hidden_states=return_all_outputs,
-            core_kwargs={"cond": cond, "causal": False},
+            core_kwargs={"cond": cond, "causal": False, "grid_shape": grid_shape},
         )
         states = looped.hidden_states if return_all_outputs else [looped.final_output]
-        loop_logits = [self.cls_coda(h[:, 0, :]) for h in states]
+        if use_gap:
+            loop_logits = [self.cls_coda(h.mean(dim=1)) for h in states]
+        else:
+            loop_logits = [self.cls_coda(h[:, 0, :]) for h in states]
         return UnifiedTaskOutput(
             task="image_cls",
             final_output=loop_logits[-1],
@@ -471,6 +528,7 @@ class UnifiedAetherLoop(nn.Module):
         """Flow-matching velocity prediction for RGB images ``[B, C, H, W]``."""
         b = x_t.shape[0]
         tokens = self.image_prelude(x_t)
+        grid_shape = (self.image_prelude.grid_size, self.image_prelude.grid_size)
         cond = (
             self._task_cond(b, "image_gen", x_t.device)
             + self.time_embed(t)
@@ -481,7 +539,7 @@ class UnifiedAetherLoop(nn.Module):
             num_loops=num_loops,
             return_all_outputs=False,
             return_hidden_states=return_all_outputs,
-            core_kwargs={"cond": cond, "causal": False},
+            core_kwargs={"cond": cond, "causal": False, "grid_shape": grid_shape},
         )
         states = looped.hidden_states if return_all_outputs else [looped.final_output]
         loop_vels = [self.image_gen_coda(h) for h in states]
@@ -504,6 +562,7 @@ class UnifiedAetherLoop(nn.Module):
         """Flow-matching velocity prediction for log-Mel spectrograms ``[B, 1, F, T]``."""
         b = mel_t.shape[0]
         tokens = self.audio_prelude(mel_t)
+        grid_shape = (self.audio_prelude.grid_size, self.audio_prelude.grid_size)
         anchor: torch.Tensor | None = None
         if self.hpss_prior is not None and self.audio_prior_embed is not None:
             with torch.no_grad():
@@ -521,7 +580,7 @@ class UnifiedAetherLoop(nn.Module):
             anchor=anchor,
             return_all_outputs=False,
             return_hidden_states=return_all_outputs,
-            core_kwargs={"cond": cond, "causal": False},
+            core_kwargs={"cond": cond, "causal": False, "grid_shape": grid_shape},
         )
         states = looped.hidden_states if return_all_outputs else [looped.final_output]
         loop_vels = [self.audio_gen_coda(h) for h in states]
@@ -550,7 +609,7 @@ class UnifiedAetherLoop(nn.Module):
             num_loops=num_loops,
             return_all_outputs=False,
             return_hidden_states=return_all_outputs,
-            core_kwargs={"cond": cond, "causal": True},
+            core_kwargs={"cond": cond, "causal": True, "grid_shape": None},
         )
         states = looped.hidden_states if return_all_outputs else [looped.final_output]
         loop_logits = [self.text_coda(h) for h in states]

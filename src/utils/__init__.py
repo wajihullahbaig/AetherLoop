@@ -19,7 +19,12 @@ from src.utils.numerics import (
 from src.utils.plotter import MetricsPlotter, compute_ema
 from src.utils.run_dir import RunPaths, create_run_dir
 from src.utils.seed import amp_autocast, resolve_amp_dtype, resolve_device, set_global_seed
-from src.utils.vocoder import HiFiGANVocoder, mel_m11_to_waveform, save_waveform_wav
+from src.utils.vocoder import (
+    EnCodecLatentCodec,
+    HiFiGANVocoder,
+    mel_m11_to_waveform,
+    save_waveform_wav,
+)
 from src.utils.visualizer import (
     save_benchmark_comparison_plot,
     save_flops_matched_benchmark_plot,
@@ -31,6 +36,7 @@ from src.utils.visualizer import (
 )
 
 __all__ = [
+    "EnCodecLatentCodec",
     "ExperimentLogger",
     "GradHealth",
     "HiFiGANVocoder",

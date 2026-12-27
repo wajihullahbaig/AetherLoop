@@ -35,7 +35,12 @@ if str(REPO_ROOT) not in sys.path:
 
 from src.core import DeepSupervisionLoss  # noqa: E402
 from src.data import compute_color_channel_stats, denormalize_rgb  # noqa: E402
-from src.models import ImageLoopDiT, IterativeUNetFM, compute_flow_matching_targets  # noqa: E402
+from src.models import (  # noqa: E402
+    ImageLoopDiT,
+    IterativeUNetFM,
+    LoopedConvNeXtFM,
+    compute_flow_matching_targets,
+)
 from src.priors import FrozenDINOv2Teacher, SobelFilter, compute_dinov2_fid  # noqa: E402
 from src.utils import (  # noqa: E402
     ExperimentLogger,
@@ -132,7 +137,11 @@ def _save_real_vs_gen_panel(
     return output_path
 
 
-def train_latent_fm(config: dict[str, Any]) -> dict[str, Any]:
+def train_latent_fm(
+    config: dict[str, Any],
+    *,
+    resume_path: Path | None = None,
+) -> dict[str, Any]:
     rep_cfg = config["reproducibility"]
     set_global_seed(
         seed=int(rep_cfg["seed"]),
@@ -189,6 +198,8 @@ def train_latent_fm(config: dict[str, Any]) -> dict[str, Any]:
     arch = str(config.get("model", {}).get("arch", "iterative_unet")).strip().lower()
     if arch == "dit":
         model: Any = ImageLoopDiT.from_config(config).to(device)
+    elif arch == "convnext":
+        model = LoopedConvNeXtFM.from_config(config).to(device)
     else:
         model = IterativeUNetFM.from_config(config).to(device)
     ema_model = copy.deepcopy(model).eval()
@@ -244,21 +255,45 @@ def train_latent_fm(config: dict[str, Any]) -> dict[str, Any]:
 
     best_val_loss = float("inf")
     global_step = 0
+    start_epoch = 1
+    latent_noise_aug = float(ds_cfg.get("latent_noise_aug", 0.0))
     start_time = time.perf_counter()
 
     with ExperimentLogger(run_paths, console=True) as logger:
+        if resume_path is not None:
+            if not resume_path.is_file():
+                raise FileNotFoundError(f"Resume checkpoint not found: {resume_path}")
+            r_ckpt = torch.load(resume_path, map_location=device, weights_only=False)
+            model.load_state_dict(r_ckpt["model_state_dict"])
+            if r_ckpt.get("ema_state_dict") is not None:
+                ema_model.load_state_dict(r_ckpt["ema_state_dict"])
+            if r_ckpt.get("optimizer_state_dict") is not None:
+                optimizer.load_state_dict(r_ckpt["optimizer_state_dict"])
+            if r_ckpt.get("scheduler_state_dict") is not None:
+                scheduler.load_state_dict(r_ckpt["scheduler_state_dict"])
+            if scaler is not None and r_ckpt.get("scaler_state_dict") is not None:
+                scaler.load_state_dict(r_ckpt["scaler_state_dict"])
+            start_epoch = int(r_ckpt.get("epoch", 0)) + 1
+            global_step = int(r_ckpt.get("global_step", 0))
+            best_val_loss = float(r_ckpt.get("best_val_loss", r_ckpt.get("val_loss", float("inf"))))
+            logger.info(
+                f"Resumed from {resume_path} at epoch={start_epoch} (global_step={global_step}, best_val={best_val_loss:.4f})"
+            )
+
         logger.info(
             f"Starting Latent {arch} | cache={cache_path.name} ({z_train.shape[0]} train) | "
             f"latent={model.in_channels}x{model.image_size}x{model.image_size} | T={model.default_num_loops} | "
-            f"params={num_params:,} | epochs={epochs} ({total_steps:,} steps) | device={device}"
+            f"params={num_params:,} | noise_aug={latent_noise_aug} | epochs={start_epoch}..{epochs} ({total_steps:,} steps) | device={device}"
         )
 
-        for epoch in range(1, epochs + 1):
+        for epoch in range(start_epoch, epochs + 1):
             model.train()
             for z_clean, labels in train_loader:
                 global_step += 1
                 step_t0 = time.perf_counter()
                 z_clean = z_clean.to(device, non_blocking=True)
+                if latent_noise_aug > 0.0:
+                    z_clean = z_clean + latent_noise_aug * torch.randn_like(z_clean)
                 labels = labels.to(device, non_blocking=True)
                 z_t, t, v_tgt = _sample_fm_logit_normal(z_clean, use_logit_normal=use_logit_normal)
 
@@ -361,16 +396,23 @@ def train_latent_fm(config: dict[str, Any]) -> dict[str, Any]:
                     )
 
                 logger.log_metrics(step=global_step, epoch=epoch, split="val", metrics=val_metrics)
+                is_best = val_loss < best_val_loss
+                if is_best:
+                    best_val_loss = val_loss
                 ckpt = {
                     "epoch": epoch,
+                    "global_step": global_step,
+                    "best_val_loss": best_val_loss,
                     "model_state_dict": model.state_dict(),
                     "ema_state_dict": ema_model.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
+                    "scheduler_state_dict": scheduler.state_dict(),
+                    "scaler_state_dict": scaler.state_dict() if scaler is not None else None,
                     "val_loss": val_loss,
                     "config": config,
                 }
                 torch.save(ckpt, run_paths.checkpoints / "last.pt")
-                if val_loss < best_val_loss:
-                    best_val_loss = val_loss
+                if is_best:
                     torch.save(ckpt, run_paths.checkpoints / "best.pt")
 
         # Final N=128 true semantic DINOv2-FID evaluation on EMA best checkpoint!
@@ -478,6 +520,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--cfg-scale", type=float, default=None)
     parser.add_argument("--benchmark-flops", action="store_true")
+    parser.add_argument("--resume", type=Path, default=None)
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     if args.epochs is not None:
@@ -486,7 +529,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         cfg["training"]["cfg_scale"] = float(args.cfg_scale)
     if args.benchmark_flops:
         cfg.setdefault("evaluation", {})["benchmark_flops"] = True
-    train_latent_fm(cfg)
+    train_latent_fm(cfg, resume_path=args.resume)
     return 0
 
 

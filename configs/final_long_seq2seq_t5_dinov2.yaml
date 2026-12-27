@@ -1,0 +1,53 @@
+# Final Long High-Quality Run (Option A — Seq2Seq/Text Winner): Pretrained LoopedT5Seq2Seq + DINOv2-Small
+# Exact 0.0 init identity vs t5-small + shared loop_alpha/LoRA + bptt_steps=2 + T=1..12 extrapolation eval
+_base_: base.yaml
+
+experiment:
+  phase: "final_long_seq2seq_t5"
+  run_name: "looped_t5_small_dinov2_v2t_20ep"
+
+compute:
+  device: "auto"
+  precision: "float32"
+  compile: false
+
+logging:
+  log_every_n_steps: 200
+  plot_every_n_steps: 500
+  plot_dpi: 150
+  ema_alpha: 0.15
+
+model:
+  model_name: "t5-small"
+  local_files_only: true
+  prelude_layers: 1
+  coda_layers: 1
+  num_loops: 4
+  max_loops: 16
+  train_loop_range: [2, 6]
+  bptt_steps: 2
+  lora_rank: 16
+  lora_alpha: 32.0
+  lora_dropout: 0.05
+  apply_encoder_lora: true
+  apply_decoder_lora: true
+  share_loop_alpha: true
+  share_loop_lora: true
+  freeze_base: true
+  vision_in_dim: 384
+  audio_in_dim: 64
+
+dataset:
+  task: "flowers102_dinov2_v2t"
+  cache_path: "data/latents/flowers102_dinov2s_tokens.pt"
+  val_samples: 1020
+  batch_size: 32
+
+training:
+  epochs: 20
+  lr: 5.0e-4
+  warmup_steps: 200
+  weight_decay: 0.01
+  min_lr: 1.0e-5
+  eval_loops: [1, 2, 4, 6, 8, 12]
+  deep_supervision_eval: true

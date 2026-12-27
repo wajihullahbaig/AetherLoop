@@ -201,6 +201,39 @@ Swapped `IterativeUNet-FM` (`12.45M`, `T=3`) for our weight-tied **`ImageLoopDiT
 
 ![Phase 3G Latent Looped-DiT 128px Samples (Epoch 20)](./docs/figures/phase3g_latent_dit_flowers128_samples.jpg)
 
+#### 3H. Latent `LoopedConvNeXt-FM` (`5.94M`, `T=4`, `arXiv:2612.37755`)
+
+Parameter-matched convolutional counterpart to Phase 3G `Latent Looped-DiT` (`5.86M`), replacing self-attention with weight-tied `7×7` depthwise convolutions + **`GRN`** (Global Response Normalization, computed in `float32`) + AdaLN + `loop_step_embed` ([`src/core/convnext_core.py`](./src/core/convnext_core.py), [`src/models/looped_convnext_fm.py`](./src/models/looped_convnext_fm.py), [`configs/phase3h_latent_convnext_flowers128.yaml`](./configs/phase3h_latent_convnext_flowers128.yaml)).
+
+**Epoch-20 Apples-to-Apple Comparison (`Flowers-102` `128×128` SD-VAE Latents, `2,260` updates):**
+
+| Model | Params | Ep 20 Val Loss ↓ | Loop Gain (`t1→t4`) | `S=32,T=1` FID | `S=16,T=2` FID | **`S=8,T=4` FID** | `S=32,T=4` FID | Cold Speed |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Phase 3F `Latent IterativeUNet-FM` (`T=3`) | `12.45M` | `0.9205` | `+1.29%` | — | — | — | — | `163 /s` |
+| Phase 3G `Latent Looped-DiT` (`T=4`) | `5.86M` | **`0.9184`** | `+2.61%` | `1.0857` | `1.0019` | `0.9705` | `0.9708` | `73.1 /s` |
+| Phase 3H `LoopedConvNeXt-FM` (`T=4`) | `5.94M` | `0.9366` | `+1.94%` (`t1=0.9529→t4=0.9344`) | `1.0851` | `0.9887` | `0.9490` | `0.9450` | **`148.0 /s` (2.0×!)** |
+| **Phase 3I `LoopedConvNeXt-FM` (`T=4`, `bptt=2`)** | **`28.13M`** | `0.9334` | **`+2.82%` (`t1=0.9567→t4=0.9297`)** | **`1.0532`** | **`0.9636`** | **`0.9191` (-5.3%!)** | **`0.9197` (-5.3%!)** | `74.1 /s` |
+
+* **Key Takeaway:** Confirms `arXiv:2612.37755` inside generative Flow-Matching — **`LoopedConvNeXt-FM` (`5.94M`, zero self-attention) beat parameter-matched `Looped-DiT` (`5.86M`) on every `DINOv2-FID` metric**, achieving `0.9490` at matched `S×T=32` FLOPs (`-12.5%` vs `S=32, T=1`, `5.2%` faster) and `0.9450` at full 32-step Heun (`SharpRatio=0.9577`), at **2.0× faster cold-GPU throughput**. Un-truncated backprop through `T=4` used `11,218.2 MB` VRAM (directly motivating Milestone 2 Truncated BPTT).
+* **Honest Visual Verdict (Phase 3H, Ep 20):** Recognizable, vibrant, zero-seam flowers (`cls_0` pink primrose, `cls_4` orange marigold, `cls_6` white orchid, `cls_8` blue-violet bellflower, `cls_5` tiger lily). Remaining flaws at Epoch 20: brownish streak on `cls_1` top, over-saturated `cls_2`, soft `cls_3`/`cls_7`, and banded `cls_9`.
+
+![Phase 3H Latent LoopedConvNeXt-FM 128px Samples (Epoch 20)](./docs/figures/phase3h_latent_convnext_samples.jpg)
+
+#### 3I. Scaled `28.13M` Latent `LoopedConvNeXt-FM` + Truncated BPTT (`bptt_steps=2`, 10 ep / `2,250` updates)
+
+Scaled `LoopedConvNeXt-FM` **`4.73×`** (`5.94M → 28.13M`, `d_model=768, core_depth=4, T=4`) with **`bptt_steps=2`** ([`configs/phase3i_latent_convnext30m_flowers128.yaml`](./configs/phase3i_latent_convnext30m_flowers128.yaml)) over the **exact same `~2,250` updates** as Phase 3G/3H.
+
+* **VRAM Win (Truncated BPTT):** Peak VRAM stayed flat at **`7,748.8 MB`** — **`30.9%` LESS VRAM** than `5.94M` Phase 3H (`11,218.2 MB`) despite **`4.73×` more parameters**!
+* **Matched-Update `DINOv2-FID` (BEST 2,250-step result across all architectures!):**
+  * `S=32, T=1`: `1.0532` (`Sharp=1.1364`)
+  * `S=16, T=2`: `0.9636` (`Sharp=1.0007`)
+  * **`S=8, T=4` (matched `S×T=32`):** **`0.9191`** (**`-12.7%` vs `S=32, T=1`**, **`-5.3%` vs DiT `0.9705`**, **`-3.2%` vs 5.94M ConvNeXt `0.9490`**, and `7.6%` faster than `S=32, T=1`!)
+  * **`S=32, T=4` (4× compute ceiling):** **`0.9197`** (`SharpRatio=0.9826`) — **`S=8, T=4` literally matched `4×` more ODE compute (`0.9191` vs `0.9197`)!**
+* **Monotonic 4-Loop Refinement:** Ep 10 val `t1=0.9567 → t2=0.9387 → t3=0.9321 → t4=0.9297` (**`+2.82%`**, best 2,250-step loop gain of all three architectures!).
+* **Honest Visual Verdict:** Same strong recognizable silhouettes (`cls_0` primrose, `cls_4` marigold, `cls_6` white orchid, `cls_8` bellflower) with tighter edge sharpness (`Sharp=0.983` vs `0.958`), though 10 epochs (`2,250` steps) still leaves `cls_1` top streak, soft `cls_3`/`cls_7`, and banded `cls_9` — pushing to 40–80 epochs (`9,000+` steps) is the clear next step on desktop/unthrottled GPU cooling.
+
+![Phase 3I Latent LoopedConvNeXt-FM 28M Samples (Epoch 10)](./docs/figures/phase3i_latent_convnext28m_samples.jpg)
+
 ---
 
 ### Phase 4: Audio Spectrogram Generation (`AudioLoopDiT` + HPSS)
@@ -238,6 +271,40 @@ Trained `AudioLoop-DiT` (`2,666,002` params, `T=4`, `HPSSPrior`, `SmoothUnpatchi
 ![Phase 4 Real ESC-50 Spectrogram Samples](./docs/figures/phase4_esc50_samples.jpg)
 
 ![Phase 4 Real ESC-50 Matched-FLOPs Benchmark](./docs/figures/phase4_esc50_flops_benchmark.jpg)
+
+#### 4B. Continuous `EnCodec 24 kHz` Audio Latents + `LoopedConvNeXt1D-FM` (`12.7M`, `bptt_steps=2`)
+
+Eliminates 64-bin Mel / speech-vocoder mismatch by pre-caching real `ESC-50` clips into continuous pre-quantization **`facebook/encodec_24khz`** latents (`62.5 MB`, `train=(1600, 128, 128)`, `val=(400, 128, 128)`, loudest `1.71s` window) and training **`LoopedConvNeXt1DFM`** ([`configs/phase4b_encodec_convnext_esc50.yaml`](./configs/phase4b_encodec_convnext_esc50.yaml), `40` epochs / `1,000` steps, `T=4`, **`bptt_steps=2`**, `FP16`, **`4m 27s`**).
+
+* **Best Validation:** **`val_loss=0.3561`** (epoch 35) · Final `val_loss=0.3779`, `spectral_convergence=0.2809`, `mel_l1=0.2947`, peak VRAM **`2,783.7 MB`**, throughput **`278–315 samples/sec`**.
+* **Monotonic 4-Loop Refinement:**
+  * Ep 35 val (best): `t1=0.5344 → t2=0.3900 → t3=0.3403 → t4=0.3332` (**`-37.6%` loop gain!**)
+  * Ep 40 val (final): `t1=0.5313 → t2=0.4061 → t3=0.3644 → t4=0.3584` (**`-32.5%` loop gain!**)
+* **Critical PyTorch AMP Discovery & Fix:** First run had `core_grad_norm=0.0000` because `torch.amp.autocast('cuda', float16)` cached detached FP16 weight copies inside the `torch.no_grad()` BPTT prefix. Adding `torch.clear_autocast_cache()` at `grad_start_step` in `LoopedBlock` and `LoopedT5Seq2Seq` restored full core gradients (`best_val_loss: 0.5416 → 0.3561`, `LatentFAD: 74.3 → 33.4`, regression-tested in CUDA pytest).
+
+**Phase 4B `EnCodec` Matched-FLOPs Benchmark (`S×T = 32` core passes, `N=64`):**
+
+| Configuration | `LatentFAD` ↓ | vs. `S=32, T=1` | Latency (`64` clips) ↓ |
+| :--- | :---: | :---: | :---: |
+| `S=32, T=1` (pure ODE) | `43.2293` | — | `3,475.9 ms` |
+| **`S=16, T=2` (half ODE, `T=2`)** | **`33.4054`** | **`-22.7%` (BEST)** | `3,380.1 ms` (`-2.8%`) |
+| `S=8, T=4` (quarter ODE, `T=4`) | `38.2633` | `-11.5%` | **`3,248.4 ms` (`-6.5%`)** |
+
+* **Honest Visual Verdict:** Zero patch seams; `Gen: frog` produces distinct croak bursts on a dark silence floor and `Gen: wind` captures diffuse broadband energy. `1,000` steps across `50` classes (~20 updates/class) is still early for crisp harmonic sweeps (`siren`, `pig`) — scaling to 120–200 epochs (~12–20 min) is the direct path to sharper 24 kHz audio.
+
+![Phase 4B EnCodec 24kHz LoopedConvNeXt1D Samples (Epoch 40)](./docs/figures/phase4b_encodec_convnext_samples.jpg)
+
+![Phase 4B EnCodec 24kHz Per-Loop Deep Supervision Curves](./docs/figures/phase4b_encodec_convnext_per_loop.jpg)
+
+#### 4C. Final Long Audio Run (`configs/final_long_audio_encodec_esc50.yaml`, `200 ep` / `5,000` steps, `time_shift_max=16`)
+
+Scaled Phase 4B `5×` longer (`40 → 200` epochs, `12.71M`, `bptt_steps=2`, `ema=0.998`, circular time-shift `±16` frames, **`2,782.0 MB` VRAM**, `56m 08s`):
+
+* **Best Validation:** **`val_loss=0.2792`** (**`-21.6%` better** than 40-epoch `0.3561`!) · Ep 200 val `0.3012` (`t1=0.4375 → t2=0.3224 → t3=0.2868 → t4=0.2862`, **`-34.6%` monotonic 4-loop gain!**)
+* **Matched-FLOPs `S×T=32` `LatentFAD`:** `S=32, T=1`: `36.9115` → **`S=16, T=2`: `33.2301` (`-10.0%`, BEST)** → `S=8, T=4`: `34.3281` (`-7.0%`, `-8.1%` faster).
+* **Honest Visual Verdict:** Huge jump in harmonic structure — **`Gen: siren`** now displays clear sloping mid-band harmonic bands, **`Gen: frog`** shows sharp rhythmic croak bursts on a dark floor, **`Gen: wind`** has smooth broadband energy, and **`Gen: pig`** captures distinct grunt bursts. Exported 4 playable `24 kHz` `.wav` clips (`gen_{0..3}_{pig,wind,frog,siren}_24k.wav`).
+
+![Final Long Audio EnCodec 24kHz LoopedConvNeXt1D Samples (Epoch 200)](./docs/figures/final_long_audio_encodec_samples.jpg)
 
 ---
 
@@ -408,16 +475,41 @@ Thou kill'd not, like an old for the world
 
 ---
 
-## Phase 7.2: Audio Vocoder Evaluation (Griffin-Lim vs. Neural SpeechT5 HiFi-GAN)
+## Phase 7.2–7.3: Audio Vocoder & Codec Evaluation (Griffin-Lim vs. HiFi-GAN vs. EnCodec 24 kHz)
 
-Evaluated round-trip reconstruction (real `ESC-50` 64-bin log-Mel → vocoder `.wav` → re-computed log-Mel) comparing classical zero-weight **Griffin-Lim** against frozen pretrained **Neural HiFi-GAN (`microsoft/speecht5_hifigan`)** via `scripts/compare_vocoders.py`:
+Evaluated round-trip reconstruction on real `ESC-50` validation clips comparing classical zero-weight **Griffin-Lim (16 kHz)**, frozen **SpeechT5 HiFi-GAN (`microsoft/speecht5_hifigan`, 16 kHz)**, and frozen **continuous EnCodec (`facebook/encodec_24khz`, 24 kHz)** via `scripts/compare_vocoders.py`:
 
-| Vocoder | Round-Trip SC ↓ | Round-Trip Mel L1 ↓ | Latency / Clip ↓ | Qualitative Observation |
+| Vocoder / Codec | Round-Trip SC ↓ | Round-Trip Mel L1 ↓ | Latency / Clip ↓ | Notes |
 | :--- | :---: | :---: | :---: | :--- |
-| **Griffin-Lim** (Phase 7.1) | **`0.4004`** | **`0.1763`** | **`43.5 ms`** | Slightly smoother low-end envelope; softens sharp transients |
-| **SpeechT5 HiFi-GAN** (Phase 7.2) | `0.4226` | `0.1790` | `67.8 ms` | Preserves sharper high-frequency vertical spikes & cleaner silence floor |
+| **Griffin-Lim (16 kHz)** (Phase 7.1) | `0.4061` | `0.1777` | **`42.2 ms`** | 5s clip resized to 64-bin Mel; smooth low-end, softens transients |
+| **SpeechT5 HiFi-GAN (16 kHz)** (Phase 7.2) | `0.4226` | `0.1790` | `62.2 ms` | Speech-pretrained 80-bin Mel mismatch on environmental audio |
+| **EnCodec Continuous (24 kHz)** (Phase 7.3) | **`0.0730` (-82.0%!)** | **`0.0603` (-66.1%!)** | `53.7 ms` | 1.0s 24 kHz raw→latent→wav round-trip (5.6× lower SC vs. GL!) |
 
-![Phase 7.2 Vocoder Comparison: Griffin-Lim vs Neural HiFi-GAN](./docs/figures/phase7_vocoder_comparison.jpg)
+> **Fairness Note:** Griffin-Lim and HiFi-GAN inverted `ESC-50` spectrograms resized across the full 5s clip (`16 kHz`), while EnCodec encoded and decoded the first `1.0s` raw waveform (`24 kHz`) and was scored against that exact `1.0s` reference Mel.
+
+![Phase 7.3 Codec/Vocoder Comparison: Griffin-Lim vs HiFi-GAN vs EnCodec 24 kHz](./docs/figures/phase7_vocoder_comparison.jpg)
+
+---
+
+## Phase 8: Identity-Preserving Pretrained Looped Seq2Seq (`LoopedT5Seq2Seq`, `t5-small`)
+
+Retrofitted locally cached **`t5-small`** (`63.1M` total, **`2.60M` trainable = `4.12%`**) into an **exact `0.0` init-identity** `Prelude (1) -> Core (4 × T) -> Coda (1)` looped encoder-decoder ([`src/models/looped_seq2seq.py`](./src/models/looped_seq2seq.py), [`src/core/lora.py`](./src/core/lora.py), [`scripts/train_seq2seq.py`](./scripts/train_seq2seq.py)) with `PerLoopLoRALinear` (`rank=8`), `bptt_steps=2`, `train_loop_range=[2, 4]`, and continuous `ModalityPrefixProjector` (`vision_tokens` / `audio_tokens`).
+
+| Task | Dataset | Peak VRAM | Wall-Clock | `T=1` (Loss / EM) | `T=2` | **`T=4`** | `T=6` | `T=8` | Learned `loop_alpha[2..4]` |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`reasoning`** | Multi-hop mod-10 chain (`750` steps) | `3,423.6 MB` | `2m 38s` | `1.0953` / `11.25%` | `1.0954` / `11.00%` | `1.0963` / `11.00%` | `1.0963` / `11.00%` | `1.0963` / `11.00%` | `[0.035, 0.028, 0.017]` |
+| **`flowers102_v2t`** | **SD-VAE `16×16×4` → `"flower_042"` (8 ep)** | `3,392.8 MB` | `24m 28s` | `0.9292` / `4.25%` | `0.9225` / `5.00%` | `0.9198` / `5.00%` | `0.9198` / `5.00%` | `0.9198` / `5.00%` | `[0.072, 0.032, 0.027]` (`inject=0.189`) |
+| **`flowers102_dinov2_v2t` (8B)** | **`DINOv2-S` `[17, 384]` → `"flower_042"` (6 ep, `share_alpha`)** | **`1,699.3 MB`** | **`3m 59s`** | **`0.0295` / `96.68%`** | `0.0296` / `96.68%` | `0.0296` / `96.68%` | `0.0297` / `96.68%` | `0.0298` / `96.48%` (`T=12`: `96.29%`) | `shared=-0.0075` (`inject=-0.0393`) |
+
+* **Key Findings:**
+  1. **Multi-modal looped Seq2Seq works:** On real 102-class `flowers102_v2t` (SD-VAE tokens), feeding latent tokens into the looped `t5-small` encoder monotonically dropped val loss from `T=1 → T=4` (`0.9292 → 0.9225 → 0.9198`) and boosted exact string-match accuracy **`+17.6%` relative** (`4.25% → 5.00%`, >5× chance `0.98%`) using only `3.4 GB` VRAM.
+  2. **Semantic Frontend Leap (Phase 8B):** Swapping raw `SD-VAE` tokens for frozen **`DINOv2-Small`** tokens (`102.0 MB` cache) vaulted 102-class exact string-match decoding from **`5.00% → 96.68%` (`19.3×` higher!)** in **`3m 59s`** and **`1.70 GB` VRAM** (`3.72%` trainable = `2.34M` params).
+  3. **Extrapolation Fix Verified:** Both Phase 8 runs had per-step `loop_alpha[5:] == 0.0`, freezing `T=6, 8`. With **`share_loop_alpha=True` + `share_loop_lora=True`**, Phase 8B genuinely stayed active through `T=12` (`2×` beyond `T_train=6`) with smooth stability (`96.68% → 96.29%`). Because `DINOv2-Small` features are already linearly separable in 1 pass, the model learned a tiny `shared=-0.0075` gate — preserving **100%** of pretrained quality!
+  4. **Honest `reasoning` note:** 750 frozen-base rank-8 LoRA steps were insufficient to learn 3–6 hop mod-10 chain tracking without intermediate chain-of-thought (`ln(10)/2 ≈ 1.15`).
+
+![Phase 8 LoopedT5Seq2Seq Flowers-102 V2T Depth Scaling](./docs/figures/phase8_looped_t5_depth_scaling.jpg)
+
+![Phase 8B LoopedT5Seq2Seq DINOv2-Small Extrapolation (T=1..12)](./docs/figures/phase8b_looped_t5_dinov2_extrapolation.jpg)
 
 ---
 
@@ -435,6 +527,12 @@ This section tracks full **real-world open-source dataset** runs (each strictly 
 | **Phase 3: `IterativeUNet-FM`** | **Oxford-102 Flowers (`64px` pixel)** | ~660 MB | **Done (P3E A/B)** | No-REPA: `DINOv2-FID` **`1.3906`** (`0.2735`) · +REPA: `1.3994` (`0.2753`) — both soft blobs | `python scripts/train_unet_fm.py --config configs/phase3_flowers102_iterative_unet.yaml` |
 | **Phase 3F: Latent `IterativeUNet-FM`** | **Oxford-102 Flowers (`128px`, SD-VAE)** | **~660 MB + 31 MB cache** | **Done (12.45M, 80 ep)** | **`DINOv2-FID 0.6567` (-52.8%!)**, **`SharpRatio 1.0013`**, `best_val=0.8897`, `3,058 MB` VRAM | `python scripts/train_latent_fm.py --config configs/phase3f_latent_flowers128.yaml` |
 | **Phase 3G: Latent `Looped-DiT`** | **Oxford-102 Flowers (`128px`, SD-VAE)** | **~660 MB + 31 MB cache** | **Done (5.86M, 20 ep + `S×T`)** | Ep 20 val **`0.9184`** (-53% params), **`S=8,T=4` FID `0.9705` vs `S=32,T=1` `1.0857` (-10.6%, 10.1% faster!)** | `python scripts/train_latent_fm.py --config configs/phase3g_latent_dit_flowers128.yaml --benchmark-flops` |
+| **Phase 3H: Latent `LoopedConvNeXt-FM`** | **Oxford-102 Flowers (`128px`, SD-VAE)** | **~660 MB + 31 MB cache** | **Done (5.94M, 20 ep + `S×T`)** | **`S=8,T=4` FID `0.9490`**, **`S=32,T=4` FID `0.9450`** (beats DiT on all FIDs!), `148 /s` cold (**2.0× DiT**) | `python scripts/train_latent_fm.py --config configs/phase3h_latent_convnext_flowers128.yaml --epochs 20 --benchmark-flops` |
+| **Phase 3I: Scaled `LoopedConvNeXt-FM`** | **Oxford-102 Flowers (`128px`, SD-VAE)** | **~660 MB + 31 MB cache** | **Done (28.13M, 10 ep, `bptt=2`)** | **`S=8,T=4` FID `0.9191`** (beats 3G/3H!), **`Sharp=0.9826`**, **`7.75 GB` VRAM (-30.9%!)**, loop **`+2.82%`** | `python scripts/train_latent_fm.py --config configs/phase3i_latent_convnext30m_flowers128.yaml --epochs 10 --benchmark-flops` |
+| **Phase 4B: `EnCodec` `LoopedConvNeXt1D-FM`** | **ESC-50 (`24 kHz`, EnCodec cont.)** | **~843 MB + 62.5 MB cache** | **Done (12.7M, 40 ep, `bptt=2`)** | Best val **`0.3561`**, loop **`-37.6%`**, **`S=16,T=2` FAD `33.41` (-22.7%)**, **`2.78 GB` VRAM**, `24 kHz` WAVs | `python scripts/train_audio_latent_fm.py --config configs/phase4b_encodec_convnext_esc50.yaml --benchmark-flops` |
+| **Final Long Audio (`200 ep`)** | **ESC-50 (`24 kHz`, EnCodec + shift aug)** | **~843 MB + 62.5 MB cache** | **Done (12.7M, 200 ep, `bptt=2`)** | Best val **`0.2792` (-21.6%!)**, loop **`-34.6%`**, **`S=16,T=2` FAD `33.23`**, **`2.78 GB` VRAM** | `python scripts/train_audio_latent_fm.py --config configs/final_long_audio_encodec_esc50.yaml --benchmark-flops` |
+| **Phase 8: `LoopedT5Seq2Seq` (`t5-small`)** | **Flowers-102 SD-VAE V2T + Reasoning** | **Local HF cache (`60M`)** | **Done (63.1M / 4.1% train, `bptt=2`)** | V2T: `T=1→4` loss `0.9292→0.9198`, EM **`4.25%→5.00%` (+17.6%)**, **`3.39 GB` VRAM** | `python scripts/train_seq2seq.py --config configs/phase8_looped_t5_seq2seq.yaml --task flowers102_v2t --epochs 8` |
+| **Phase 8B: `LoopedT5Seq2Seq` + `DINOv2-S`** | **Flowers-102 `DINOv2-S` `[17, 384]` V2T** | **Local HF + 102 MB cache** | **Done (62.8M / 3.7% train, `share_alpha`)** | **`96.68%` EM (`T=1..6`), `96.29%` (`T=12`)**, `val=0.0295`, **`1.70 GB` VRAM**, **`3m 59s`** | `python scripts/train_seq2seq.py --config configs/phase8b_looped_t5_dinov2_v2t.yaml` |
 | **Phase 4: AudioLoop-DiT** | **ESC-50 (2,000 × 5s WAV, 50 cls)** | **~843 MB** | **Completed (FP16 + WAV)** | Best Val Loss **`0.1409`**, Loop **`+7.85%`**, `S=20,T=2` FAD `0.50` (**-37.6% faster**), 4 `.wav` exported | `python scripts/train_audio.py --config configs/phase4_esc50_real_audio.yaml --benchmark-flops` |
 | **Phase 6: Unified (Image)** | CIFAR-10 (real, 50K) | ~170 MB | **HQ Run Done (15.3M)** | Cls Acc **`53.32%`**, Gen Loss `0.2284`, Seam `1.22` (8 ep / 640 steps/task) | `python scripts/train_unified.py --config configs/phase6_unified_hq.yaml` |
 | **Phase 6: Unified (Text)** | TinyShakespeare (real, full) | ~1.1 MB | **HQ Run Done (15.3M)** | Val Loss **`1.6545`**, BPC **`2.3870`** (8 ep / 640 steps/task) | `python scripts/download_data.py --dataset tiny_shakespeare` |

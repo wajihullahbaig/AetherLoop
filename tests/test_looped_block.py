@@ -309,3 +309,78 @@ def test_deep_supervision_custom_weights_and_validation() -> None:
         criterion([], target)
     with pytest.raises(ValueError, match="Expected 3 custom weights"):
         compute_loop_weights(num_loops=3, schedule="custom", custom_weights=[1.0, 2.0])
+
+
+def test_truncated_bptt_limits_grad_graph_and_updates_prelude() -> None:
+    """Truncated BPTT detaches early steps while still updating prelude via h_0 injection."""
+    set_global_seed(123)
+    prelude = nn.Linear(8, 16)
+    core = nn.Sequential(nn.LayerNorm(16), nn.Linear(16, 16), nn.GELU(), nn.Linear(16, 16))
+    coda = nn.Linear(16, 4)
+    model = LoopedBlock(
+        prelude=prelude,
+        core=core,
+        coda=coda,
+        hidden_dim=16,
+        default_num_loops=6,
+        inject_prelude=True,
+        bptt_steps=2,
+    )
+    model.train()
+    x = torch.randn(2, 5, 8)
+    target = torch.randn(2, 5, 4)
+    out = model(x, num_loops=6, return_all_outputs=True, return_hidden_states=True)
+
+    assert len(out.hidden_states) == 6
+    assert len(out.loop_outputs) == 6
+    for early_h in out.hidden_states[:4]:
+        assert not early_h.requires_grad
+    for late_h in out.hidden_states[4:]:
+        assert late_h.requires_grad
+
+    criterion = DeepSupervisionLoss(loss_fn=nn.MSELoss(), schedule="exponential", decay=0.8)
+    res = criterion(out, target)
+    res.total_loss.backward()
+
+    for name, param in model.named_parameters():
+        assert param.grad is not None, f"Missing grad for {name}"
+        assert torch.isfinite(param.grad).all(), f"Non-finite grad for {name}"
+    assert model.prelude.weight.grad.abs().sum().item() > 0.0  # type: ignore[union-attr]
+
+
+def test_train_loop_range_sampling_and_eval_extrapolation() -> None:
+    """train_loop_range samples variable depth during training and uses fixed depth at eval."""
+    set_global_seed(55)
+    prelude = nn.Linear(8, 16)
+    core = nn.Linear(16, 16)
+    coda = nn.Linear(16, 4)
+    model = LoopedBlock(
+        prelude=prelude,
+        core=core,
+        coda=coda,
+        hidden_dim=16,
+        default_num_loops=4,
+        train_loop_range=(2, 5),
+    )
+    x = torch.randn(2, 4, 8)
+
+    model.train()
+    seen_lengths = {len(model(x, return_all_outputs=True).loop_outputs) for _ in range(30)}
+    assert seen_lengths.issubset({2, 3, 4, 5})
+    assert len(seen_lengths) >= 2, f"Expected random loop variation, got {seen_lengths}"
+
+    model.eval()
+    for _ in range(5):
+        assert len(model(x, return_all_outputs=True).loop_outputs) == 4
+    assert len(model(x, num_loops=8, return_all_outputs=True).loop_outputs) == 8
+
+
+def test_bptt_and_loop_range_validation_errors() -> None:
+    """Invalid bptt_steps and train_loop_range raise ValueError."""
+    p, c, o = nn.Identity(), nn.Identity(), nn.Identity()
+    with pytest.raises(ValueError, match="bptt_steps"):
+        LoopedBlock(p, c, o, hidden_dim=8, bptt_steps=0)
+    with pytest.raises(ValueError, match="train_loop_range"):
+        LoopedBlock(p, c, o, hidden_dim=8, train_loop_range=(5, 2))
+    with pytest.raises(ValueError, match="train_loop_range"):
+        LoopedBlock(p, c, o, hidden_dim=8, train_loop_range=(0, 3))

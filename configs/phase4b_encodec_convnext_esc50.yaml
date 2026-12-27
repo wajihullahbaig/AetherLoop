@@ -1,0 +1,62 @@
+# Phase 4B: Real ESC-50 Continuous EnCodec 24 kHz Audio Generation via LoopedConvNeXt1DFM
+# Eliminates 64-bin Mel / speech-vocoder mismatch by generating continuous 24 kHz EnCodec latents directly!
+_base_: base.yaml
+
+experiment:
+  phase: "phase4b_encodec_convnext_esc50"
+  run_name: "encodec_convnext1d_esc50_t4_bptt2"
+
+compute:
+  device: "auto"
+  precision: "float16"
+  compile: false
+
+logging:
+  log_every_n_steps: 100
+  plot_every_n_steps: 500
+  plot_dpi: 150
+  ema_alpha: 0.15
+
+deep_supervision:
+  schedule: "exponential"
+  decay: 0.50
+  normalize: true
+
+evaluation:
+  benchmark_flops: true
+
+dataset:
+  source: "esc50_encodec"
+  cache_path: "data/latents/esc50_encodec24k.pt"
+  batch_size: 64
+
+model:
+  in_channels: 128
+  seq_len: 128
+  d_model: 512
+  ffn_mult: 4
+  core_depth: 4
+  kernel_size: 7
+  num_loops: 4
+  max_loops: 16
+  bptt_steps: 2
+  num_classes: 50
+  class_dropout_prob: 0.15
+  dropout: 0.05
+  injection_mode: "add"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  clamp_range: 6.0
+
+training:
+  epochs: 40
+  lr: 3.0e-4
+  warmup_steps: 100
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  ema_decay: 0.996
+  use_logit_normal_t: true
+  sampler: "heun"
+  num_inference_steps: 24
+  cfg_scale: 2.5
+  save_samples_every_n_epochs: 10

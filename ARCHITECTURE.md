@@ -34,7 +34,9 @@ flowchart LR
 | :--- | :--- | :--- |
 | **`InputInjector`** | `src/core/looped_block.py` | Re-injects fixed classical priors or prelude anchor `a` into `h_{t-1}` at **every loop step** to prevent latent drift. Modes: `none`, `add` (`h + s·Pa`), `concat` (`P[h; a]`), `gated_add` (`h + σ(W[h; Pa])·Pa`). Works on both `[B, N, D]` (`channel_dim=-1`) and `[B, C, H, W]` (`channel_dim=1`). |
 | **`GatedResidualUpdate`** | `src/core/looped_block.py` | Stabilizes deep recurrence by computing bounded element-wise gate `g = σ(W[h_{t-1}; Δ_t])`: `residual` (`h_{t-1} + g ⊙ Δ_t`) or `convex` (`(1 - g) ⊙ h_{t-1} + g ⊙ Δ_t`). Zero-weight init with negative/zero bias ensures gentle updates from step 1. |
-| **`LoopedBlock`** | `src/core/looped_block.py` | Orchestrates `Prelude -> [Injector -> Core -> GatedResidualUpdate] × T -> Coda`, optional dynamic `anchor_fn(h_{t-1}, t)` (used for iterative image re-warping), optional `torch.utils.checkpoint` gradient checkpointing, and optional `check_finite` activation guards. |
+| **`LoopedBlock` (v2)** | `src/core/looped_block.py` | Orchestrates `Prelude -> [Injector -> Core -> GatedResidualUpdate] × T -> Coda`, optional dynamic `anchor_fn(h_{t-1}, t)`, `torch.utils.checkpoint` gradient checkpointing, **Truncated BPTT (`bptt_steps=k`)** with `torch.clear_autocast_cache()` at `grad_start_step` (preventing detached FP16 AMP weight reuse inside `no_grad` prefixes!), and **randomized training depth (`train_loop_range=(lo, hi)`)** for test-time extrapolation. |
+| **`MultiModalConvNeXtCore` & `GRN`** | `src/core/convnext_core.py` | Weight-tied ConvNeXt V2 core (`arXiv:2612.37755`) with `7×7` depthwise 2D conv (images/latents/Mel) + optional left-padded causal 1D DW-conv (text), **`float32`-safe `GRN`** (Global Response Normalization with strict causal cumulative mode), AdaLN conditioning, and `loop_step_embed`. |
+| **`PerLoopLoRALinear`** | `src/core/lora.py` | Native PyTorch loop-indexed low-rank adapter (`B_t @ A_t`, zero-init `B_t`, zero `peft` dependency) enabling identity-preserving loop retrofitting of pretrained Transformers. |
 | **`DeepSupervisionLoss`** | `src/core/deep_supervision.py` | Aggregates task loss across all intermediate loop outputs `[y_1, ..., y_T]`: `L_total = Σ_{t=1}^T w_t · L(y_t, target)`. Default `exponential` schedule (`w_t = decay^{T-t}`, normalized so sum = 1) weights deeper steps higher with **zero inference overhead**. |
 | **`EntropyHaltingGate` & Diagnostics** | `src/core/halting.py` | Computes relative state convergence `||h_t - h_{t-1}||_2 / (||h_{t-1}||_2 + ε)`, normalized Shannon entropy, optimal loop depth `T*`, and optional ACT halting probability head. |
 
@@ -154,15 +156,21 @@ flowchart LR
 * **Why:** Wraps the **entire** multi-scale U-Net inside the weight-tied loop (`96.9%` shared params, **`99.96%` of gradients** flow through the loop — zero bypass skips!). At each loop `k=1..T`, recomputes `TimeGatedMultiScalePrior` on the previous clean estimate `x_hat_1^(k-1)` and feeds `[x_t, x_hat_1^(k-1), priors(x_hat_1^(k-1))]` back in.
 * **Result:** Best CIFAR-10 Flow-Matching loss across all architectures (**`0.1770`**) and **`sharpness_ratio=0.9804`** with **42% fewer parameters (`3.44M`)** and **`+4.97%` val loop gain** (`t1=0.1872 → t2=0.1784 → t3=0.1779`).
 
+#### Phase 3H/3I Revision: Latent `LoopedConvNeXt-FM` (`5.94M` / `28.13M`, `arXiv:2612.37755`)
+
+* **File:** [`src/models/looped_convnext_fm.py`](./src/models/looped_convnext_fm.py) · **Configs:** [`phase3h`](./configs/phase3h_latent_convnext_flowers128.yaml) · [`phase3i`](./configs/phase3i_latent_convnext30m_flowers128.yaml) · [`final_long_image`](./configs/final_long_image_convnext28m_flowers128.yaml)
+* **Why:** Replaces $O(N^2)$ self-attention in `ImageLoopDiT` with weight-tied `MultiModalConvNeXtCore` (`7×7` depthwise Conv2d + `GRN` + AdaLN + `loop_step_embed`) in frozen `SD-VAE` `16×16×4` latent space.
+* **Result:** Beat parameter-matched `Looped-DiT` (`5.86M`) on every `DINOv2-FID` metric (`5.94M`: `0.9490` vs `0.9705` at `2.0×` cold speed); scaling `4.73×` to **`28.13M` with `bptt_steps=2`** cut VRAM **`-30.9%` (`11.22 → 7.75 GB`)** and achieved **`DINOv2-FID 0.9191`** (`S=8, T=4` matching `4×` compute `S=32, T=4`: `0.9197`, `Sharp=0.9826`) in just `2,250` updates.
+
 ---
 
-### Phase 4: Audio Spectrogram Generation (`AudioLoopDiT`)
+### Phase 4: Audio Spectrogram & Neural Latent Generation (`AudioLoopDiT` & `LoopedConvNeXt1DFM`)
 
 * **File:** [`src/models/audio_loop_dit.py`](./src/models/audio_loop_dit.py)
 * **Task:** Class-conditional generation of normalized `64×64` log-Mel spectrograms anchored by frozen classical **HPSS** envelopes.
 * **Params:** `2.62M` (standard) · `~14M` (deep config).
 * **Design:** **Directly reuses Phase 3's `ImageLoopDiT` engine** with `in_channels=1`, `prior_channels=2`. At every denoising step, `HPSSPrior` decomposes the noisy spectrogram into harmonic (horizontal) and percussive (vertical) envelopes, which are patch-embedded and re-injected at every internal loop `k=1..T` via `LoopedBlock.injector`.
-* **Optional Future Extension (Phase 7):** A vocoder (e.g., Griffin-Lim baseline or lightweight HiFi-GAN) to invert generated log-Mel spectrograms into playable `.wav` waveforms.
+* **Phase 4B / Final Audio Winner (`EnCodec 24 kHz` + `LoopedConvNeXt1DFM`):** Replaces Mel/Griffin-Lim/speech-HiFi-GAN with frozen **`facebook/encodec_24khz`** continuous latents (`[128, 128]`, 75 Hz, **`-82.0%` SC** and **`-66.1%` Mel L1** vs. Griffin-Lim) generated by **`LoopedConvNeXt1DFM`** (`12.71M`, `bptt_steps=2`, **`2.78 GB` VRAM**, **`-37.6%`** monotonic 4-loop gain) in [`src/models/looped_convnext_fm.py`](./src/models/looped_convnext_fm.py) and [`src/utils/vocoder.py`](./src/utils/vocoder.py).
 
 ![Phase 1-4 Quantitative Benchmarks](./docs/figures/phase1_to_4_benchmarks.jpg)
 
@@ -212,21 +220,33 @@ flowchart TB
   * **2nd-Order Heun ODE Sampler (`sampler="heun"`):** Predictor–corrector integration reduces discretization error vs. 1st-order Euler for both images and spectrograms.
   * **Native FP16 Tensor Cores on Turing GPU (`GradScaler`):** Benchmarked **4.0× faster** (`257 ms/step` vs `1,034 ms/step`) and **38% less VRAM** than software-emulated `bfloat16` on Quadro RTX 5000.
   * **Logit-Normal Timestep Sampling + EMA (`0.995`):** Focuses flow-matching updates on the informative mid-trajectory `t ∈ [0.2, 0.8]` and stabilizes generated samples.
+* **ConvNeXt V2 Option (`core_type="convnext"`, Phase 6M):** Swaps the shared Transformer core for `MultiModalConvNeXtCore` (`12.94M`, `94.5%` shared) using GAP classification, 2D DW-Conv for images/audio, and strict causal 1D DW-Conv + cumulative GRN for text ([`configs/phase6m_unified_convnext_latent.yaml`](./configs/phase6m_unified_convnext_latent.yaml)).
 
 ![Phase 6 HQ Multi-Modal Outputs](./docs/figures/unified_aetherloop_hq_samples.jpg)
 
 ---
 
+### Phase 8: Identity-Preserving Pretrained Looped Seq2Seq (`LoopedT5Seq2Seq`)
+
+* **File:** [`src/models/looped_seq2seq.py`](./src/models/looped_seq2seq.py) · **Trainer:** [`scripts/train_seq2seq.py`](./scripts/train_seq2seq.py) · **Configs:** [`phase8`](./configs/phase8_looped_t5_seq2seq.yaml) · [`phase8b`](./configs/phase8b_looped_t5_dinov2_v2t.yaml) · [`final_long_seq2seq`](./configs/final_long_seq2seq_t5_dinov2.yaml)
+* **Architecture:** Splits pretrained `t5-small` (`63.1M`) encoder into `Prelude (1) -> Core (4 × T) -> Coda (1)` with **exact `0.0` init identity** (pass `t=1` untouched; `t >= 2` gated by zero-init `tanh(loop_alpha)` + `h_0` injection + `PerLoopLoRALinear`), `bptt_steps=2`, `train_loop_range`, and continuous **`ModalityPrefixProjector`** (`vision_tokens` from `SD-VAE` or frozen **`DINOv2-Small`**, and `audio_tokens` from Mel/EnCodec).
+* **Extrapolation Design:** `share_loop_alpha=True` (and optional `share_loop_lora=True`) ensures parameters trained on `T ∈ [2, 6]` apply cleanly to deeper test-time loops (`T = 8, 12`).
+
+---
+
 ## 4. End-to-End Summary Table
 
-| Phase | Model Class | Core Network | Classical Anchor | Input → Output | Loss / Objective | Params (Std / Deep-HQ) |
+| Phase | Model Class | Core Network | Classical Anchor / Codec | Input → Output | Loss / Objective | Params (Std / Deep-HQ) |
 | :---: | :--- | :--- | :--- | :--- | :--- | :---: |
 | **1** | `VisionIGSL` | `MultiScaleConvCore` (dilated CNN + GAP) | Sobel + Hessian + Laplacian | `[B, C, H, W]` → flow `[B, 2, H, W]` | Deep-sup Flow + Recon L1 | `163K` / deep `~0.6M` |
 | **2** | `DualSpaceLoopedOCR` | `VisionIGSL` + `CrossAttnTransformerCore` (bidir) | Sobel + Hessian + Laplacian | `[B, 3, 32, 128]` → text `[B, L, V]` | Flow + Image + Masked CE | `1.60M` / deep `~4.8M` |
-| **3** | `ImageLoopDiT` | `LoopedDiTCore` (`AdaLNDiTBlock`) | Optional Vision priors | `[B, 3, 32, 32]` → velocity `[B, 3, 32, 32]` | Deep-sup Flow MSE | `2.63M` / deep `~14M` |
+| **3** | `ImageLoopDiT` | `LoopedDiTCore` (`AdaLNDiTBlock`) | Optional Vision priors / `SD-VAE` | `[B, C, H, W]` → velocity `[B, C, H, W]` | Deep-sup Flow MSE | `2.63M` / `5.86M` |
+| **3H/3I** | `LoopedConvNeXtFM` | `MultiModalConvNeXtCore` (`7×7` DW + `GRN`) | Frozen `SD-VAE` (`16×16×4`) | `[B, 4, 16, 16]` → RGB `128×128` | Deep-sup Flow MSE (`bptt=2`) | `5.94M` / **`28.13M`** |
 | **4** | `AudioLoopDiT` | Reuses `ImageLoopDiT` | `HPSSPrior` (H/P envelopes) | `[B, 1, 64, 64]` → velocity `[B, 1, 64, 64]` | Deep-sup Flow MSE | `2.62M` / deep `~14M` |
+| **4B** | `LoopedConvNeXt1DFM` | `MultiModalConvNeXtCore` (1D DW + `GRN`) | Frozen **`EnCodec 24 kHz`** (`[128, 128]`) | `[B, 128, 128]` → `24 kHz` WAV | Deep-sup Flow MSE (`bptt=2`) | **`12.71M`** |
 | **5.2** | Scene-to-Audio Pipeline | Phase 3 → `SobelFilter` → Phase 4 | Sobel edge-energy CFG bridge | Class ID → RGB + Mel spectrogram | Inference-only capstone | `2.63M + 2.62M` |
-| **6** | `UnifiedAetherLoop` | **Single** `UnifiedLoopedCore` (`AdaLN`, bidir + causal) | Vision priors + `HPSSPrior` | Image / Mel / Text → Cls / RGB / Mel / Text | Round-robin CE + Flow MSE | `2.72M` / HQ **`15.32M`** |
+| **6 / 6M** | `UnifiedAetherLoop` | **Single** `AdaLN` or `ConvNeXt V2` Core | Vision priors + `HPSSPrior` | Image / Mel / Text → Cls / RGB / Mel / Text | Round-robin CE + Flow MSE | `2.72M` / `12.94M`–`15.42M` |
+| **8 / 8B** | `LoopedT5Seq2Seq` | Pretrained `t5-small` + `PerLoopLoRALinear` | `SD-VAE` / `DINOv2-Small` prefix | `[vis/aud/txt]` → text sequence | Seq2Seq CE (`bptt=2`, `share_alpha`) | **`63.1M`** (`4–7%` train) |
 
 ---
 

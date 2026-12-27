@@ -149,3 +149,71 @@ def save_waveform_wav(waveform: torch.Tensor, output_path: str | Path, sample_ra
         wf.setframerate(int(sample_rate))
         wf.writeframes(pcm16.tobytes())
     return out
+
+
+class EnCodecLatentCodec(nn.Module):
+    """Frozen pretrained 24 kHz continuous neural audio codec (``facebook/encodec_24khz``).
+
+    Maps mono 24 kHz waveforms ``[B, 1, L]`` into continuous pre-quantization latents
+    ``[B, 128, T]`` (75 Hz frame rate, 320x temporal compression) and decodes them
+    back into crisp general-audio 24 kHz waveforms without Mel/phase mismatch.
+    """
+
+    def __init__(
+        self,
+        model_name: str = "facebook/encodec_24khz",
+        codec_override: nn.Module | None = None,
+    ) -> None:
+        super().__init__()
+        self.model_name = model_name
+        if codec_override is not None:
+            self.codec: nn.Module = codec_override
+        else:
+            from transformers import EncodecModel
+
+            self.codec = EncodecModel.from_pretrained(model_name)
+
+        self.sample_rate = int(getattr(self.codec.config, "sampling_rate", 24000))  # type: ignore[union-attr]
+        self.latent_dim = int(getattr(self.codec.config, "hidden_size", 128))  # type: ignore[union-attr]
+        self.eval()
+        for param in self.codec.parameters():
+            param.requires_grad = False
+
+    def train(self, mode: bool = True) -> EnCodecLatentCodec:
+        super().train(False)
+        return self
+
+    def _device(self) -> torch.device:
+        first_param = next(self.codec.parameters(), None)
+        return first_param.device if first_param is not None else torch.device("cpu")
+
+    @torch.no_grad()
+    def encode_continuous(self, wav_24k: torch.Tensor) -> torch.Tensor:
+        """Encode mono 24 kHz audio ``[B, 1, L]`` -> continuous latents ``[B, C, T]``."""
+        if wav_24k.ndim == 2:
+            wav_24k = wav_24k.unsqueeze(1)
+        if wav_24k.ndim != 3:
+            raise ValueError(f"Expected [B, 1, L] or [B, L] waveform, got {tuple(wav_24k.shape)}.")
+        inp = wav_24k.to(device=self._device(), dtype=torch.float32)
+        return self.codec.encoder(inp)  # type: ignore[operator]
+
+    @torch.no_grad()
+    def decode_continuous(
+        self,
+        z: torch.Tensor,
+        *,
+        peak_normalize: bool = True,
+    ) -> torch.Tensor:
+        """Decode continuous latents ``[B, C, T]`` -> mono 24 kHz audio ``[B, 1, L]``."""
+        if z.ndim == 2:
+            z = z.unsqueeze(0)
+        if z.ndim != 3:
+            raise ValueError(f"Expected [B, C, T] or [C, T] latents, got {tuple(z.shape)}.")
+        inp = z.to(device=self._device(), dtype=torch.float32)
+        wav = self.codec.decoder(inp).float()  # type: ignore[operator]
+        if peak_normalize:
+            peak = wav.abs().amax(dim=(1, 2), keepdim=True).clamp(min=1e-6)
+            wav = (wav / peak * 0.95).clamp(-1.0, 1.0)
+        else:
+            wav = wav.clamp(-1.0, 1.0)
+        return wav

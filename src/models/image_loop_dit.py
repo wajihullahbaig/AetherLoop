@@ -355,6 +355,8 @@ class ImageLoopDiT(nn.Module):
         gate_bias_init: float = 0.0,
         gradient_checkpointing: bool = False,
         check_finite: bool = False,
+        bptt_steps: int | None = None,
+        train_loop_range: tuple[int, int] | None = None,
         clamp_range: float | None = 1.0,
     ) -> None:
         super().__init__()
@@ -427,6 +429,8 @@ class ImageLoopDiT(nn.Module):
             gate_bias_init=gate_bias_init,
             gradient_checkpointing=gradient_checkpointing,
             check_finite=check_finite,
+            bptt_steps=bptt_steps,
+            train_loop_range=train_loop_range,
         )
 
     @property
@@ -463,6 +467,12 @@ class ImageLoopDiT(nn.Module):
             gate_bias_init=float(m_cfg.get("gate_bias_init", 0.0)),
             gradient_checkpointing=bool(m_cfg.get("gradient_checkpointing", False)),
             check_finite=bool(n_cfg.get("check_finite_activations", False)),
+            bptt_steps=m_cfg.get("bptt_steps", None),
+            train_loop_range=(
+                tuple(m_cfg["train_loop_range"])
+                if m_cfg.get("train_loop_range") is not None
+                else None
+            ),
             clamp_range=m_cfg.get("clamp_range", 1.0),
         )
 

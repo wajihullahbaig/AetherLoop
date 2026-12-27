@@ -1,0 +1,70 @@
+# Final Long High-Quality Run (Option A — Image Winner): Scaled 28.13M LoopedConvNeXt-FM
+# Frozen SD-VAE 16x16x4 latents (128px RGB) + Truncated BPTT (bptt_steps=2, 7.75 GB VRAM)
+# Supports clean chunked/overnight resume via: --resume <run_dir>/checkpoints/last.pt
+_base_: base.yaml
+
+experiment:
+  phase: "final_long_image_flowers128"
+  run_name: "convnext28m_flowers128_t4_bptt2_80ep"
+
+compute:
+  device: "auto"
+  precision: "float16"
+  compile: false
+
+logging:
+  log_every_n_steps: 250
+  plot_every_n_steps: 1000
+  plot_dpi: 150
+  ema_alpha: 0.15
+
+deep_supervision:
+  schedule: "exponential"
+  decay: 0.50
+  normalize: true
+
+evaluation:
+  benchmark_flops: true
+
+dataset:
+  source: "flowers102"
+  cache_path: "data/latents/flowers102_128_sdvae.pt"
+  batch_size: 64
+  latent_noise_aug: 0.02
+
+model:
+  arch: "convnext"
+  in_channels: 4
+  image_size: 16
+  patch_size: 1
+  d_model: 768
+  ffn_mult: 4
+  core_depth: 4
+  prelude_depth: 0
+  coda_depth: 0
+  kernel_size: 7
+  num_loops: 4
+  max_loops: 16
+  bptt_steps: 2
+  num_classes: 102
+  class_dropout_prob: 0.20
+  dropout: 0.05
+  use_spatial_refine: false
+  injection_mode: "add"
+  gate_mode: "residual"
+  gate_bias_init: 0.0
+  clamp_range: 6.0
+
+training:
+  epochs: 80
+  lr: 2.0e-4
+  warmup_steps: 500
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-5
+  ema_decay: 0.999
+  use_logit_normal_t: true
+  sampler: "heun"
+  num_inference_steps: 32
+  cfg_scale: 3.0
+  save_samples_every_n_epochs: 10
+  num_visual_samples: 10
